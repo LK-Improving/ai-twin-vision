@@ -1,0 +1,4026 @@
+{
+  "openapi": "3.0.0",
+  "paths": {
+    "/api/v1/auth/login": {
+      "post": {
+        "operationId": "AuthController_login",
+        "summary": "用户登录，获取访问令牌",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "用户认证"
+        ]
+      }
+    },
+    "/api/v1/auth/refresh": {
+      "post": {
+        "operationId": "AuthController_refresh",
+        "summary": "刷新访问令牌（令牌轮换）",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshTokenDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "用户认证"
+        ]
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "operationId": "AuthController_logout",
+        "summary": "用户登出，使令牌失效",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "用户认证"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/auth/profile": {
+      "get": {
+        "operationId": "AuthController_profile",
+        "summary": "获取当前登录用户信息（含角色与权限）",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "用户认证"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/auth/password": {
+      "put": {
+        "operationId": "AuthController_changePassword",
+        "summary": "修改当前用户密码（修改后需重新登录）",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangePasswordDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "用户认证"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users": {
+      "get": {
+        "operationId": "UserController_list",
+        "summary": "分页查询用户列表",
+        "parameters": [
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "description": "页码，从 1 开始",
+            "schema": {
+              "minimum": 1,
+              "default": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "description": "每页条数",
+            "schema": {
+              "minimum": 1,
+              "maximum": 200,
+              "default": 20,
+              "type": "number"
+            }
+          },
+          {
+            "name": "sort",
+            "required": false,
+            "in": "query",
+            "description": "排序字段，前缀 - 表示降序，如 -createdAt",
+            "schema": {
+              "maxLength": 50,
+              "type": "string"
+            }
+          },
+          {
+            "name": "keyword",
+            "required": false,
+            "in": "query",
+            "description": "搜索关键词",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "description": "状态：1-启用 0-禁用",
+            "schema": {
+              "enum": [
+                0,
+                1
+              ],
+              "type": "number"
+            }
+          },
+          {
+            "name": "roleId",
+            "required": false,
+            "in": "query",
+            "description": "按角色筛选",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "系统管理 - 用户"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "UserController_create",
+        "summary": "创建用户",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateUserDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "系统管理 - 用户"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/{id}": {
+      "put": {
+        "operationId": "UserController_update",
+        "summary": "更新用户",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "系统管理 - 用户"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "UserController_remove",
+        "summary": "删除用户（软删除）",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "系统管理 - 用户"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/{id}/roles": {
+      "put": {
+        "operationId": "UserController_assignRoles",
+        "summary": "为用户分配角色",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssignRolesDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "系统管理 - 用户"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/{id}/password/reset": {
+      "put": {
+        "operationId": "UserController_resetPassword",
+        "summary": "重置用户密码（管理员）",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResetPasswordDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "系统管理 - 用户"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/roles": {
+      "get": {
+        "operationId": "RoleController_list",
+        "summary": "查询角色列表",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "系统管理 - 角色与权限"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "RoleController_create",
+        "summary": "创建角色",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRoleDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "系统管理 - 角色与权限"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/roles/{id}": {
+      "put": {
+        "operationId": "RoleController_update",
+        "summary": "更新角色及其权限",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateRoleDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "系统管理 - 角色与权限"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "RoleController_remove",
+        "summary": "删除角色",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "系统管理 - 角色与权限"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/permissions/tree": {
+      "get": {
+        "operationId": "RoleController_tree",
+        "summary": "查询权限树（菜单 + 按钮）",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "系统管理 - 角色与权限"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/scenes": {
+      "get": {
+        "operationId": "SceneController_list",
+        "summary": "获取场景列表（分页）",
+        "parameters": [
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "description": "页码，从 1 开始",
+            "schema": {
+              "minimum": 1,
+              "default": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "description": "每页条数",
+            "schema": {
+              "minimum": 1,
+              "maximum": 200,
+              "default": 20,
+              "type": "number"
+            }
+          },
+          {
+            "name": "sort",
+            "required": false,
+            "in": "query",
+            "description": "排序字段，前缀 - 表示降序，如 -createdAt",
+            "schema": {
+              "maxLength": 50,
+              "type": "string"
+            }
+          },
+          {
+            "name": "keyword",
+            "required": false,
+            "in": "query",
+            "description": "搜索关键词",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "description": "状态：DRAFT / PUBLISHED / ARCHIVED",
+            "schema": {
+              "maxLength": 20,
+              "type": "string"
+            }
+          },
+          {
+            "name": "sceneType",
+            "required": false,
+            "in": "query",
+            "description": "场景类型",
+            "schema": {
+              "enum": [
+                "MACRO",
+                "MICRO",
+                "HYBRID"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "creatorId",
+            "required": false,
+            "in": "query",
+            "description": "创建人 ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "场景管理"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "SceneController_create",
+        "summary": "创建新场景",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSceneDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "场景管理"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/scenes/{id}": {
+      "get": {
+        "operationId": "SceneController_detail",
+        "summary": "获取场景详情（含引擎配置、组件与画布）",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "场景 ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "场景管理"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "SceneController_update",
+        "summary": "全量更新场景（编辑器保存）",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSceneDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "场景管理"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "SceneController_patch",
+        "summary": "部分更新场景（重命名、换封面等）",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchSceneDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "场景管理"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "SceneController_remove",
+        "summary": "删除场景（软删除）",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "场景管理"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/scenes/{id}/publish": {
+      "post": {
+        "operationId": "SceneController_publish",
+        "summary": "发布场景（生成版本快照）",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishSceneDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "场景管理"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/scenes/{id}/clone": {
+      "post": {
+        "operationId": "SceneController_clone",
+        "summary": "克隆场景",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloneSceneDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "场景管理"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/scenes/{id}/versions": {
+      "get": {
+        "operationId": "SceneController_versions",
+        "summary": "获取场景版本列表",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "场景管理"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/scenes/{id}/versions/{versionNo}/rollback": {
+      "post": {
+        "operationId": "SceneController_rollback",
+        "summary": "回滚到指定版本",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "versionNo",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "场景管理"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/public/screens/{token}": {
+      "get": {
+        "operationId": "ScreenController_snapshot",
+        "summary": "按发布令牌读取大屏快照（无需登录）",
+        "parameters": [
+          {
+            "name": "token",
+            "required": true,
+            "in": "path",
+            "description": "发布访问令牌",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "大屏公开访问"
+        ]
+      }
+    },
+    "/api/v1/public/screens/{token}/ws-ticket": {
+      "post": {
+        "operationId": "ScreenController_wsTicket",
+        "summary": "用发布令牌换取实时通道票据（短时效、只读、限场景）",
+        "parameters": [
+          {
+            "name": "token",
+            "required": true,
+            "in": "path",
+            "description": "发布访问令牌",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "大屏公开访问"
+        ]
+      }
+    },
+    "/api/v1/public/screens/{token}/ion-asset-token": {
+      "post": {
+        "operationId": "ScreenController_ionAssetToken",
+        "summary": "用发布令牌换取 Ion 资产短期令牌（仅限该场景引用的 ION 图层，无需登录）",
+        "parameters": [
+          {
+            "name": "token",
+            "required": true,
+            "in": "path",
+            "description": "发布访问令牌",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IonAssetTokenDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "大屏公开访问"
+        ]
+      }
+    },
+    "/api/v1/cesium-ion/asset-token": {
+      "post": {
+        "operationId": "CesiumIonController_assetToken",
+        "summary": "换取指定 Ion 资产的短期访问令牌（长期令牌不下发前端）",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IonAssetTokenDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Cesium Ion"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/components": {
+      "get": {
+        "operationId": "ComponentController_list",
+        "summary": "获取组件列表（分页，含平台公共组件）",
+        "parameters": [
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "description": "页码，从 1 开始",
+            "schema": {
+              "minimum": 1,
+              "default": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "description": "每页条数",
+            "schema": {
+              "minimum": 1,
+              "maximum": 200,
+              "default": 20,
+              "type": "number"
+            }
+          },
+          {
+            "name": "sort",
+            "required": false,
+            "in": "query",
+            "description": "排序字段，前缀 - 表示降序，如 -createdAt",
+            "schema": {
+              "maxLength": 50,
+              "type": "string"
+            }
+          },
+          {
+            "name": "keyword",
+            "required": false,
+            "in": "query",
+            "description": "搜索关键词",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          },
+          {
+            "name": "category",
+            "required": false,
+            "in": "query",
+            "description": "分类：SCENE_3D / CHART / UI / MEDIA / CUSTOM",
+            "schema": {
+              "maxLength": 50,
+              "type": "string"
+            }
+          },
+          {
+            "name": "categoryId",
+            "required": false,
+            "in": "query",
+            "description": "分类 ID（等价于 category）",
+            "schema": {
+              "maxLength": 50,
+              "type": "string"
+            }
+          },
+          {
+            "name": "componentType",
+            "required": false,
+            "in": "query",
+            "description": "组件类型",
+            "schema": {
+              "maxLength": 50,
+              "type": "string"
+            }
+          },
+          {
+            "name": "isPublic",
+            "required": false,
+            "in": "query",
+            "description": "是否仅查公共组件",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "组件与模板"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "ComponentController_create",
+        "summary": "创建组件",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateComponentDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "组件与模板"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/components/{id}": {
+      "get": {
+        "operationId": "ComponentController_detail",
+        "summary": "获取组件详情（含配置 Schema）",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "组件 ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "组件与模板"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "ComponentController_update",
+        "summary": "更新组件",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateComponentDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "组件与模板"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "ComponentController_remove",
+        "summary": "删除组件（被场景引用时拒绝）",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "组件与模板"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/templates": {
+      "get": {
+        "operationId": "TemplateController_list",
+        "summary": "获取模板列表",
+        "parameters": [
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "description": "页码，从 1 开始",
+            "schema": {
+              "minimum": 1,
+              "default": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "description": "每页条数",
+            "schema": {
+              "minimum": 1,
+              "maximum": 200,
+              "default": 20,
+              "type": "number"
+            }
+          },
+          {
+            "name": "sort",
+            "required": false,
+            "in": "query",
+            "description": "排序字段，前缀 - 表示降序，如 -createdAt",
+            "schema": {
+              "maxLength": 50,
+              "type": "string"
+            }
+          },
+          {
+            "name": "keyword",
+            "required": false,
+            "in": "query",
+            "description": "搜索关键词",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "组件与模板"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "TemplateController_create",
+        "summary": "创建模板（支持从场景另存为）",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTemplateDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "组件与模板"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/templates/{id}": {
+      "get": {
+        "operationId": "TemplateController_detail",
+        "summary": "获取模板详情",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "模板 ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "组件与模板"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "TemplateController_remove",
+        "summary": "删除模板",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "组件与模板"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/templates/{id}/instantiate": {
+      "post": {
+        "operationId": "TemplateController_instantiate",
+        "summary": "由模板创建场景",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "组件与模板"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/files/upload": {
+      "post": {
+        "operationId": "FileController_upload",
+        "summary": "上传单个文件（小于 10MB 建议使用）",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  },
+                  "md5": {
+                    "type": "string",
+                    "description": "可选，文件 md5（用于秒传）"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "文件与资产"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/files/multipart/init": {
+      "post": {
+        "operationId": "FileController_initMultipart",
+        "summary": "初始化分片上传（md5 命中则直接秒传）",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InitMultipartDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "文件与资产"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/files/multipart/chunk": {
+      "post": {
+        "operationId": "FileController_uploadChunk",
+        "summary": "上传单个分片",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "chunk": {
+                    "type": "string",
+                    "format": "binary"
+                  },
+                  "uploadId": {
+                    "type": "string"
+                  },
+                  "index": {
+                    "type": "number"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "文件与资产"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/files/multipart/complete": {
+      "post": {
+        "operationId": "FileController_completeMultipart",
+        "summary": "合并分片",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompleteMultipartDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "文件与资产"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/files/{id}": {
+      "delete": {
+        "operationId": "FileController_remove",
+        "summary": "删除文件",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "文件 ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "文件与资产"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/model-assets": {
+      "get": {
+        "operationId": "ModelAssetController_list",
+        "summary": "获取 3D 模型资产列表",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "文件与资产"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "ModelAssetController_create",
+        "summary": "登记 3D 模型资产",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateModelAssetDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "文件与资产"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/model-assets/{id}": {
+      "delete": {
+        "operationId": "ModelAssetController_remove",
+        "summary": "删除模型资产",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "资产 ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "文件与资产"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/data-sources": {
+      "get": {
+        "operationId": "DataSourceController_list",
+        "summary": "获取数据源列表",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "数据源与数据映射"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "DataSourceController_create",
+        "summary": "创建数据源",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDataSourceDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "数据源与数据映射"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/data-sources/{id}": {
+      "get": {
+        "operationId": "DataSourceController_detail",
+        "summary": "获取数据源详情（敏感字段已脱敏）",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "数据源 ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "数据源与数据映射"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "DataSourceController_update",
+        "summary": "更新数据源",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateDataSourceDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "数据源与数据映射"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "DataSourceController_remove",
+        "summary": "删除数据源",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "数据源与数据映射"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/data-sources/{id}/test": {
+      "post": {
+        "operationId": "DataSourceController_test",
+        "summary": "测试数据源连通性",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "数据源 ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "数据源与数据映射"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/data-sources/{id}/query": {
+      "post": {
+        "operationId": "DataSourceController_queryRuntime",
+        "summary": "运行时代理查询",
+        "description": "大屏节点绑定的数据源统一由此出口拉取，避免前端直连业务库导致凭据泄露。",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "数据源 ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DataSourceQueryBodyDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "数据源与数据映射"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/data-mappings": {
+      "post": {
+        "operationId": "DataMappingController_create",
+        "summary": "创建数据映射（数据源 → 场景组件）",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDataMappingDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "数据源与数据映射"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "DataMappingController_list",
+        "summary": "查询场景下的数据映射",
+        "parameters": [
+          {
+            "name": "sceneId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "数据源与数据映射"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/data-mappings/{id}": {
+      "delete": {
+        "operationId": "DataMappingController_remove",
+        "summary": "删除数据映射",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "数据源与数据映射"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/devices": {
+      "get": {
+        "operationId": "DeviceController_list",
+        "summary": "获取设备列表",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "IoT 设备"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "DeviceController_create",
+        "summary": "登记设备",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDeviceDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "IoT 设备"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/devices/{id}": {
+      "get": {
+        "operationId": "DeviceController_detail",
+        "summary": "获取设备详情",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "设备 ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "IoT 设备"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "DeviceController_update",
+        "summary": "更新设备",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "IoT 设备"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "DeviceController_remove",
+        "summary": "删除设备",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "IoT 设备"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/devices/{id}/properties": {
+      "get": {
+        "operationId": "DeviceController_properties",
+        "summary": "查询设备属性定义",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "IoT 设备"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/devices/{id}/properties/latest": {
+      "get": {
+        "operationId": "DeviceController_latest",
+        "summary": "查询设备属性最新值",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "propertyCode",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "IoT 设备"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/devices/{id}/telemetry": {
+      "get": {
+        "operationId": "DeviceController_telemetry",
+        "summary": "查询设备遥测时序",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "propertyCodes",
+            "required": false,
+            "in": "query",
+            "description": "属性编码，多个用逗号分隔",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "startTime",
+            "required": false,
+            "in": "query",
+            "description": "开始时间（ISO）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "endTime",
+            "required": false,
+            "in": "query",
+            "description": "结束时间（ISO）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "description": "返回点数上限",
+            "schema": {
+              "minimum": 1,
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "IoT 设备"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/devices/{id}/telemetry/history": {
+      "get": {
+        "operationId": "DeviceController_telemetryHistory",
+        "summary": "查询设备遥测聚合历史（按粒度降采样）",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "设备 ID",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "propertyCodes",
+            "required": false,
+            "in": "query",
+            "description": "属性编码，多个用逗号分隔",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "startTime",
+            "required": false,
+            "in": "query",
+            "description": "开始时间（ISO），缺省为 24 小时前",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "endTime",
+            "required": false,
+            "in": "query",
+            "description": "结束时间（ISO），缺省为当前时间",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "interval",
+            "required": false,
+            "in": "query",
+            "description": "聚合粒度（10s/30s/1m/5m/1h/1d），缺省按时间范围自动推算（约 300 桶）",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "IoT 设备"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/devices/telemetry": {
+      "post": {
+        "operationId": "DeviceController_pushTelemetry",
+        "summary": "写入遥测数据（设备网关调用）",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushTelemetryDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "IoT 设备"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/devices/{code}/heartbeat": {
+      "post": {
+        "operationId": "DeviceController_heartbeat",
+        "summary": "设备心跳上报",
+        "parameters": [
+          {
+            "name": "code",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "IoT 设备"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/alert-rules": {
+      "get": {
+        "operationId": "AlertController_list",
+        "summary": "告警规则列表（按租户）",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "告警规则"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "AlertController_create",
+        "summary": "新建告警规则",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "告警规则"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/alert-rules/{id}": {
+      "put": {
+        "operationId": "AlertController_update",
+        "summary": "更新告警规则",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "规则 ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "告警规则"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "AlertController_remove",
+        "summary": "删除告警规则",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "规则 ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "告警规则"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/operation-logs": {
+      "get": {
+        "operationId": "LogController_list",
+        "summary": "查询操作日志（分页）",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "系统日志"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/health": {
+      "get": {
+        "operationId": "HealthController_check",
+        "summary": "健康检查（数据库 + Redis）",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The Health Check is successful",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "example": "ok"
+                    },
+                    "info": {
+                      "type": "object",
+                      "example": {
+                        "database": {
+                          "status": "up"
+                        }
+                      },
+                      "additionalProperties": {
+                        "type": "object",
+                        "required": [
+                          "status"
+                        ],
+                        "properties": {
+                          "status": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": true
+                      },
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "example": {},
+                      "additionalProperties": {
+                        "type": "object",
+                        "required": [
+                          "status"
+                        ],
+                        "properties": {
+                          "status": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": true
+                      },
+                      "nullable": true
+                    },
+                    "details": {
+                      "type": "object",
+                      "example": {
+                        "database": {
+                          "status": "up"
+                        }
+                      },
+                      "additionalProperties": {
+                        "type": "object",
+                        "required": [
+                          "status"
+                        ],
+                        "properties": {
+                          "status": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": true
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Health Check is not successful",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "example": "error"
+                    },
+                    "info": {
+                      "type": "object",
+                      "example": {
+                        "database": {
+                          "status": "up"
+                        }
+                      },
+                      "additionalProperties": {
+                        "type": "object",
+                        "required": [
+                          "status"
+                        ],
+                        "properties": {
+                          "status": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": true
+                      },
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "example": {
+                        "redis": {
+                          "status": "down",
+                          "message": "Could not connect"
+                        }
+                      },
+                      "additionalProperties": {
+                        "type": "object",
+                        "required": [
+                          "status"
+                        ],
+                        "properties": {
+                          "status": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": true
+                      },
+                      "nullable": true
+                    },
+                    "details": {
+                      "type": "object",
+                      "example": {
+                        "database": {
+                          "status": "up"
+                        },
+                        "redis": {
+                          "status": "down",
+                          "message": "Could not connect"
+                        }
+                      },
+                      "additionalProperties": {
+                        "type": "object",
+                        "required": [
+                          "status"
+                        ],
+                        "properties": {
+                          "status": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": true
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "系统运维"
+        ]
+      }
+    },
+    "/api/v1/ai/scene/generate": {
+      "post": {
+        "operationId": "AiSceneController_generate",
+        "summary": "对话生成 3D 场景（L1 同步：一条 prompt 即返回场景）",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerateSceneDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "对话式生成"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ai/scene/tasks/{taskId}": {
+      "get": {
+        "operationId": "AiSceneController_task",
+        "summary": "查询生成任务（L1 同步任务直接返回 DONE）",
+        "parameters": [
+          {
+            "name": "taskId",
+            "required": true,
+            "in": "path",
+            "description": "任务 ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "对话式生成"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    }
+  },
+  "info": {
+    "title": "企业级数字孪生低代码平台 API",
+    "description": "场景编排、组件管理、数据接入与系统管理的后端接口文档",
+    "version": "1.0",
+    "contact": {}
+  },
+  "tags": [],
+  "servers": [],
+  "components": {
+    "securitySchemes": {
+      "bearer": {
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "type": "http",
+        "description": "Access Token"
+      }
+    },
+    "schemas": {
+      "LoginDto": {
+        "type": "object",
+        "properties": {
+          "username": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 50,
+            "description": "用户名",
+            "example": "admin"
+          },
+          "password": {
+            "type": "string",
+            "minLength": 6,
+            "maxLength": 64,
+            "description": "密码",
+            "example": "Admin@123"
+          },
+          "deviceId": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "设备指纹，用于绑定刷新令牌"
+          }
+        },
+        "required": [
+          "username",
+          "password"
+        ]
+      },
+      "RefreshTokenDto": {
+        "type": "object",
+        "properties": {
+          "refreshToken": {
+            "type": "string",
+            "maxLength": 2048,
+            "description": "刷新令牌"
+          },
+          "deviceId": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "设备指纹"
+          }
+        },
+        "required": [
+          "refreshToken"
+        ]
+      },
+      "ChangePasswordDto": {
+        "type": "object",
+        "properties": {
+          "oldPassword": {
+            "type": "string",
+            "minLength": 6,
+            "maxLength": 64,
+            "description": "原密码"
+          },
+          "newPassword": {
+            "type": "string",
+            "pattern": "/^(?=.*[A-Za-z])(?=.*\\d).{8,32}$/",
+            "description": "新密码，至少 8 位且含字母与数字"
+          }
+        },
+        "required": [
+          "oldPassword",
+          "newPassword"
+        ]
+      },
+      "CreateUserDto": {
+        "type": "object",
+        "properties": {
+          "username": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 50,
+            "pattern": "/^[A-Za-z0-9_.-]+$/",
+            "description": "登录用户名",
+            "example": "zhangsan"
+          },
+          "password": {
+            "type": "string",
+            "pattern": "PASSWORD_RULE",
+            "description": "密码，至少 8 位且含字母与数字",
+            "example": "Passw0rd"
+          },
+          "realName": {
+            "type": "string",
+            "maxLength": 50,
+            "description": "真实姓名"
+          },
+          "email": {
+            "type": "string",
+            "maxLength": 100,
+            "description": "邮箱"
+          },
+          "phone": {
+            "type": "string",
+            "pattern": "/^1[3-9]\\d{9}$/",
+            "description": "手机号"
+          },
+          "avatar": {
+            "type": "string",
+            "maxLength": 255,
+            "description": "头像 URL"
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              0,
+              1
+            ],
+            "description": "状态：1-启用 0-禁用",
+            "default": 1
+          },
+          "roleIds": {
+            "description": "角色 ID 列表",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "username",
+          "password"
+        ]
+      },
+      "UpdateUserDto": {
+        "type": "object",
+        "properties": {
+          "realName": {
+            "type": "string",
+            "maxLength": 50
+          },
+          "email": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string",
+            "pattern": "/^1[3-9]\\d{9}$/"
+          },
+          "avatar": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              0,
+              1
+            ]
+          },
+          "roleIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AssignRolesDto": {
+        "type": "object",
+        "properties": {
+          "roleIds": {
+            "description": "角色 ID 列表",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "roleIds"
+        ]
+      },
+      "ResetPasswordDto": {
+        "type": "object",
+        "properties": {
+          "newPassword": {
+            "type": "string",
+            "pattern": "PASSWORD_RULE",
+            "description": "新密码"
+          }
+        },
+        "required": [
+          "newPassword"
+        ]
+      },
+      "CreateRoleDto": {
+        "type": "object",
+        "properties": {
+          "roleCode": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 50,
+            "pattern": "/^[A-Z][A-Z0-9_]*$/",
+            "description": "角色编码",
+            "example": "OPERATOR"
+          },
+          "roleName": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 100,
+            "description": "角色名称",
+            "example": "运维人员"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "角色描述"
+          },
+          "permissionIds": {
+            "description": "权限 ID 列表",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "roleCode",
+          "roleName"
+        ]
+      },
+      "UpdateRoleDto": {
+        "type": "object",
+        "properties": {
+          "roleName": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 100
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "permissionIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "CreateSceneDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "场景名称",
+            "example": "智慧园区数字孪生"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "场景描述"
+          },
+          "sceneType": {
+            "enum": [
+              "MACRO",
+              "MICRO",
+              "HYBRID"
+            ],
+            "type": "string",
+            "description": "场景类型",
+            "default": "HYBRID"
+          },
+          "coverImage": {
+            "type": "string",
+            "maxLength": 255,
+            "description": "封面图 URL"
+          },
+          "config": {
+            "type": "object",
+            "description": "引擎初始配置，缺省使用平台默认配置"
+          },
+          "templateId": {
+            "type": "string",
+            "description": "基于模板创建"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "SceneComponentDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "实例 ID，新增时不传"
+          },
+          "componentId": {
+            "type": "string",
+            "description": "引用的组件定义 ID"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "实例名称"
+          },
+          "componentConfig": {
+            "type": "object",
+            "description": "组件实例化配置"
+          },
+          "position": {
+            "type": "object",
+            "description": "空间变换：经纬高 / 局部坐标 / 旋转 / 缩放"
+          },
+          "layerId": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 64,
+            "description": "所属图层 ID"
+          },
+          "sortOrder": {
+            "type": "number",
+            "description": "渲染排序"
+          },
+          "visible": {
+            "type": "boolean",
+            "description": "是否可见"
+          },
+          "locked": {
+            "type": "boolean",
+            "description": "是否锁定"
+          }
+        },
+        "required": [
+          "componentId"
+        ]
+      },
+      "UpdateSceneDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "场景名称"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "sceneType": {
+            "enum": [
+              "MACRO",
+              "MICRO",
+              "HYBRID"
+            ],
+            "type": "string"
+          },
+          "coverImage": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "config": {
+            "type": "object",
+            "description": "引擎配置（Cesium / Three.js）"
+          },
+          "components": {
+            "description": "场景组件实例列表（全量覆盖）",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SceneComponentDto"
+            }
+          },
+          "layout": {
+            "type": "object",
+            "description": "低代码 2D 画布 Schema"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "PatchSceneDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "sceneType": {
+            "enum": [
+              "MACRO",
+              "MICRO",
+              "HYBRID"
+            ],
+            "type": "string"
+          },
+          "coverImage": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "config": {
+            "type": "object"
+          },
+          "components": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SceneComponentDto"
+            }
+          },
+          "layout": {
+            "type": "object"
+          }
+        }
+      },
+      "PublishSceneDto": {
+        "type": "object",
+        "properties": {
+          "changeLog": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "变更日志"
+          }
+        }
+      },
+      "CloneSceneDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "新场景名称",
+            "example": "智慧园区数字孪生-副本"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "IonAssetTokenDto": {
+        "type": "object",
+        "properties": {
+          "assetId": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 1000000000,
+            "description": "Cesium Ion 资产 ID",
+            "example": 1
+          }
+        },
+        "required": [
+          "assetId"
+        ]
+      },
+      "CreateComponentDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "组件名称",
+            "example": "风机模型"
+          },
+          "componentType": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 50,
+            "description": "组件类型",
+            "example": "MODEL_3D"
+          },
+          "category": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 50,
+            "description": "分类",
+            "example": "SCENE_3D"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "组件描述"
+          },
+          "modelFileId": {
+            "type": "string",
+            "description": "关联的模型文件 ID"
+          },
+          "thumbnailUrl": {
+            "type": "string",
+            "maxLength": 255,
+            "description": "缩略图 URL"
+          },
+          "configSchema": {
+            "type": "object",
+            "description": "属性面板 Schema"
+          },
+          "sourceCode": {
+            "type": "string",
+            "maxLength": 100000,
+            "description": "自定义组件源码（沙箱执行）"
+          },
+          "isPublic": {
+            "type": "boolean",
+            "description": "是否公共组件",
+            "default": false
+          },
+          "version": {
+            "type": "string",
+            "maxLength": 20,
+            "description": "组件版本",
+            "default": "1.0.0"
+          }
+        },
+        "required": [
+          "name",
+          "componentType",
+          "category"
+        ]
+      },
+      "UpdateComponentDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "componentType": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 50
+          },
+          "category": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 50
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "modelFileId": {
+            "type": "string"
+          },
+          "thumbnailUrl": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "configSchema": {
+            "type": "object"
+          },
+          "sourceCode": {
+            "type": "string",
+            "maxLength": 100000
+          },
+          "isPublic": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string",
+            "maxLength": 20
+          }
+        }
+      },
+      "CreateTemplateDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "模板名称"
+          },
+          "category": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 50,
+            "description": "模板分类",
+            "example": "智慧园区"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "coverImage": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "isPublic": {
+            "type": "boolean",
+            "default": false
+          },
+          "fromSceneId": {
+            "type": "string",
+            "description": "由已有场景另存为模板"
+          },
+          "templateData": {
+            "type": "object",
+            "description": "直接提交模板结构数据"
+          }
+        },
+        "required": [
+          "name",
+          "category"
+        ]
+      },
+      "InitMultipartDto": {
+        "type": "object",
+        "properties": {
+          "fileName": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "文件名"
+          },
+          "fileSize": {
+            "type": "number",
+            "minimum": 1,
+            "description": "文件总大小（字节）"
+          },
+          "md5": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "文件 md5，用于秒传与完整性校验"
+          },
+          "fileType": {
+            "type": "string",
+            "maxLength": 50,
+            "description": "文件 MIME/扩展名"
+          },
+          "chunkSize": {
+            "type": "number",
+            "minimum": 1048576,
+            "maximum": 52428800,
+            "description": "分片大小（字节），默认 5MB"
+          }
+        },
+        "required": [
+          "fileName",
+          "fileSize",
+          "md5"
+        ]
+      },
+      "CompleteMultipartDto": {
+        "type": "object",
+        "properties": {
+          "uploadId": {
+            "type": "string",
+            "description": "上传任务 ID"
+          },
+          "fileName": {
+            "type": "string",
+            "description": "文件名"
+          },
+          "md5": {
+            "type": "string",
+            "description": "文件 md5"
+          },
+          "totalChunks": {
+            "type": "number",
+            "minimum": 1,
+            "description": "分片总数"
+          }
+        },
+        "required": [
+          "uploadId",
+          "fileName",
+          "md5",
+          "totalChunks"
+        ]
+      },
+      "CreateModelAssetDto": {
+        "type": "object",
+        "properties": {
+          "assetName": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "资产名称"
+          },
+          "assetType": {
+            "type": "string",
+            "maxLength": 10,
+            "description": "资产类型（对应 DB 列宽 10，如 GLTF/GLB/FBX/OBJ/TILES_3D）"
+          },
+          "fileId": {
+            "type": "string",
+            "description": "关联文件 ID"
+          },
+          "url": {
+            "type": "string",
+            "description": "访问地址"
+          },
+          "thumbnailUrl": {
+            "type": "string",
+            "description": "缩略图地址"
+          },
+          "lodLevels": {
+            "type": "object",
+            "description": "LOD 层级配置"
+          },
+          "boundingBox": {
+            "type": "object",
+            "description": "包围盒"
+          },
+          "polygonCount": {
+            "type": "number",
+            "description": "面数"
+          },
+          "textureCount": {
+            "type": "number",
+            "description": "贴图数"
+          },
+          "isPublic": {
+            "type": "boolean",
+            "description": "是否公开"
+          },
+          "rawMeta": {
+            "type": "string",
+            "description": "转换脚本（可选）"
+          }
+        },
+        "required": [
+          "assetName",
+          "assetType",
+          "fileId",
+          "url"
+        ]
+      },
+      "CreateDataSourceDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "数据源名称"
+          },
+          "type": {
+            "type": "string",
+            "maxLength": 20,
+            "description": "类型：PG/MYSQL/HTTP/WEBSOCKET/MQTT/OPC-UA/MODBUS/STATIC"
+          },
+          "config": {
+            "type": "object",
+            "description": "连接配置（密码等敏感字段返回时脱敏）"
+          }
+        },
+        "required": [
+          "name",
+          "type",
+          "config"
+        ]
+      },
+      "UpdateDataSourceDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "数据源名称"
+          },
+          "type": {
+            "type": "string",
+            "maxLength": 20,
+            "description": "类型"
+          },
+          "config": {
+            "type": "object",
+            "description": "连接配置"
+          }
+        }
+      },
+      "DataSourceQueryBodyDto": {
+        "type": "object",
+        "properties": {
+          "fieldMap": {
+            "type": "object",
+            "description": "字段映射：目标字段 → 数据字段路径"
+          },
+          "params": {
+            "type": "object",
+            "description": "查询参数（SQL 语句 / HTTP 参数，按类型解释）"
+          }
+        }
+      },
+      "CreateDataMappingDto": {
+        "type": "object",
+        "properties": {
+          "sceneId": {
+            "type": "string",
+            "description": "场景 ID"
+          },
+          "dataSourceId": {
+            "type": "string",
+            "description": "数据源 ID"
+          },
+          "targetComponentId": {
+            "type": "string",
+            "description": "目标组件实例 ID"
+          },
+          "mappingConfig": {
+            "type": "object",
+            "description": "映射配置"
+          },
+          "refreshInterval": {
+            "type": "number",
+            "minimum": 0,
+            "description": "刷新间隔（ms）"
+          }
+        },
+        "required": [
+          "sceneId",
+          "dataSourceId",
+          "targetComponentId",
+          "mappingConfig"
+        ]
+      },
+      "CreateDeviceDto": {
+        "type": "object",
+        "properties": {
+          "deviceCode": {
+            "type": "string",
+            "maxLength": 100,
+            "description": "设备编码（租户内唯一）"
+          },
+          "deviceName": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "设备名称"
+          },
+          "deviceType": {
+            "type": "string",
+            "maxLength": 50,
+            "description": "设备类型"
+          },
+          "protocol": {
+            "type": "string",
+            "maxLength": 20,
+            "description": "接入协议：MQTT/OPC-UA/MODBUS/HTTP"
+          },
+          "connectionConfig": {
+            "type": "object",
+            "description": "连接配置"
+          }
+        },
+        "required": [
+          "deviceCode",
+          "deviceName",
+          "deviceType",
+          "protocol",
+          "connectionConfig"
+        ]
+      },
+      "PushTelemetryDto": {
+        "type": "object",
+        "properties": {
+          "deviceCode": {
+            "type": "string",
+            "description": "设备编码"
+          },
+          "propertyCode": {
+            "type": "string",
+            "description": "属性编码"
+          },
+          "value": {
+            "type": "number",
+            "description": "数值"
+          },
+          "timestamp": {
+            "type": "string",
+            "description": "时间戳（ISO 字符串），缺省为当前时间"
+          }
+        },
+        "required": [
+          "deviceCode",
+          "propertyCode",
+          "value"
+        ]
+      },
+      "GenerateSceneDto": {
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "description": "自然语言描述，必填，≤2000 字",
+            "maxLength": 2000
+          },
+          "name": {
+            "type": "string",
+            "description": "场景名，缺省取 DSL.meta.title"
+          },
+          "sceneType": {
+            "type": "string",
+            "description": "场景类型，默认 HYBRID"
+          },
+          "anchor": {
+            "type": "object",
+            "description": "锚点（微观场景在宏观地图上的落点），缺省由规划器推断"
+          },
+          "quality": {
+            "type": "object",
+            "description": "质量档，默认 L1"
+          },
+          "sourceFileId": {
+            "type": "string",
+            "description": "assetKit 导入策略所需的「已上传文件 id」。\n先用 POST /api/v1/files/upload 把 Studio 导出的 GLB 传到平台，拿到 id 再传入；\n仅当 strategy=assetKit（或显式传该字段）时生效，其他策略忽略。"
+          },
+          "strategy": {
+            "type": "object",
+            "description": "生成策略，默认 auto。\nL3 的 text3d / gaussianSplat / amapEarth 为第三方服务适配位，\n未配置对应 API_URL / API_KEY 时自动降级为 procedural（不报错）。"
+          },
+          "dryRun": {
+            "type": "boolean",
+            "description": "只返回 DSL 与统计，不落库（调试/预览用）"
+          },
+          "autoPublish": {
+            "type": "boolean",
+            "description": "生成后是否立即发布为演示大屏（一键闭环）。\n为 true 时落库后自动发布，结果回带 publishToken / screenUrl；\n发布失败不阻断生成，只写入 warnings。"
+          },
+          "async": {
+            "type": "boolean",
+            "description": "是否异步（长任务），L1 固定同步，忽略 true"
+          }
+        },
+        "required": [
+          "prompt"
+        ]
+      }
+    }
+  }
+}
