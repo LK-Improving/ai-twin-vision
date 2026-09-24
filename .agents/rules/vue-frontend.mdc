@@ -1,0 +1,16 @@
+---
+description: "数字孪生 Vue 编辑器页面、组件、Pinia、路由与请求边界规则"
+globs: "apps/frontend/builder/src/**/*.vue,apps/frontend/builder/src/**/*.ts,apps/frontend/builder/src/styles/**,apps/frontend/builder/vite.config.ts"
+alwaysApply: false
+---
+
+# Vue 前端规则
+
+在修改 `.vue`、路由、Pinia、组合式函数、样式、API service 或 Socket.IO 调用时读取。
+
+- 沿用 Vue 3.4 Composition API、`script setup`、Pinia、现有 UI 组件和 TailwindCSS 3；不在治理任务中迁移库或风格。
+- `views/` 负责页面组合与页面状态，`components/` 负责复用 UI，`services/api/` 负责 HTTP，`services/request.ts` 负责统一响应/续期，`services/realtime.ts` 负责 Socket.IO。
+- 页面不得重复写 Authorization、refresh、统一错误或实时订阅协议；三维资源操作委托 `packages/rendering-engine`。
+- 异步区域覆盖加载、空态、失败和成功；编辑器检查撤销/重做、选中态、保存/发布和大屏预览。
+
+验证：`pnpm --filter @dt/builder typecheck`，必要时运行前端测试或 E2E。

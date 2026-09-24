@@ -40,6 +40,7 @@ module.exports = {
         'infra',
         'deps',
         'release',
+        'agents', // .agents/ 治理规则与文档产物（需求分析/接口设计/UI设计/联调验收）
       ],
     ],
     'subject-max-length': [2, 'always', 100],

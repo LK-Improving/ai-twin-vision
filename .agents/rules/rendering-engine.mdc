@@ -1,0 +1,14 @@
+---
+description: "Cesium 与 Three.js 双引擎渲染、坐标同步、拾取、LOD 与资源释放规则"
+globs: "packages/rendering-engine/src/**,apps/frontend/builder/src/views/editor/**,packages/widgets/src/runtime/**,packages/widgets/src/components/**"
+alwaysApply: false
+---
+
+# 双引擎渲染规则
+
+- 遵循 Cesium 宏观地理坐标与 Three.js 局部 ENU 坐标约定，改动坐标/相机同步时同时检查模型位置、缩放、旋转和不同纬度。
+- Three canvas 的透明层、pointer-events、统一 Picker 和编辑器选中态必须保持一致；不要在组件中绕过渲染内核创建不可管理的全局 Viewer。
+- 模型、纹理、材质、事件监听、动画帧和 WebGL 资源在卸载/切换场景时释放；LOD/性能监控改动要说明退化策略。
+- 组件只描述 Widget 数据和展示，渲染内核负责引擎生命周期；不把业务 API 请求塞入渲染引擎。
+
+验证：`pnpm --filter @dt/rendering-engine typecheck` 或根 `pnpm typecheck`，并用可视化场景检查对齐、拾取与销毁。

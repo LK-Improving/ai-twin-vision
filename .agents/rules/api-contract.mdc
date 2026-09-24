@@ -1,0 +1,15 @@
+---
+description: "数字孪生 REST、Swagger、统一响应、JWT、上传与 Socket.IO 契约规则"
+globs: "apps/backend/widget-server/src/**/*.ts,apps/frontend/builder/src/services/**,packages/shared-types/src/**,docs/**,.agents/Documents/接口设计/**"
+alwaysApply: false
+---
+
+# API 与实时契约规则
+
+- 接口来源优先级：运行中的 NestJS Swagger `/api/docs`，其次是共享 DTO/错误码，再其次是带版本的 Markdown；截图只能辅助核对。
+- REST 变更同步 Controller DTO、`packages/shared-types`、前端 `services/api`、统一响应/错误码、鉴权和 Swagger；不猜字段。
+- 明确 `/api/v1` 前缀、Bearer access/refresh、X-Device-Id、上传大小/分片/静态 URL 和幂等行为。
+- Socket.IO 变更明确握手 token/ticket、事件名、payload、订阅/取消、重连重放、断开、错误和完成语义。
+- 变更数据库实体或 SQL 时同时记录迁移/seed、回滚、空数据和兼容旧客户端影响；不写入 secrets。
+
+验证：前端/后端类型检查，并按影响范围执行接口、Jest 或 Socket.IO 验证。

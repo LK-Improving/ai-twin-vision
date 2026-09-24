@@ -1,0 +1,16 @@
+---
+description: "数字孪生 NestJS 模块、控制器、服务、鉴权、TypeORM 与基础设施分层规则"
+globs: "apps/backend/widget-server/src/**/*.ts,apps/backend/widget-server/test/**,apps/backend/widget-server/nest-cli.json,packages/shared-types/src/**"
+alwaysApply: false
+---
+
+# NestJS 后端分层规则
+
+在修改 NestJS 入口、Module、Controller、DTO、Guard、Interceptor、Filter、Service、Entity、数据库或共享 DTO 时读取。
+
+- `main.ts` 负责进程装配、全局前缀/版本、CORS、静态资源和 Swagger；Module 负责组合；Controller 负责路由、DTO 校验和权限选择；Service 负责业务编排；TypeORM/Redis/外部 SDK 留在基础设施边界。
+- 沿用全局 ValidationPipe、JwtAuthGuard、PermissionGuard、TransformInterceptor 和 AllExceptionsFilter；不要在单个 Controller 复制统一响应或认证续期。
+- 实体、DTO、共享类型和 SQL/seed 变更必须同步检查前端调用方、Swagger 和数据库初始化影响；上传路径需做白名单和穿越校验。
+- 实时接口明确 Socket.IO 事件、握手鉴权、订阅/取消订阅、重连、错误和资源释放。
+
+验证：`pnpm --filter @dt/widget-server typecheck`；接口/数据库改动补充 Jest、迁移或受控本地接口验证。
