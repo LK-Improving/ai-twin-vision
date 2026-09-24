@@ -12,5 +12,9 @@ docker/data/**
 # 脚本生成的数据（由 scripts/mk_city_model.mjs 以 1 空格缩进产出）
 scripts/city-pois.json
 
+# OpenAPI 契约由 pnpm openapi:export 生成（2 空格逐层展开）。
+# Prettier 会把短数组/对象折行，重排后 pnpm openapi:check 必然常红，因此排除。
+.agents/Documents/**/openapi.json
+
 # 基准架构文档由 docx/pdf 同源导出，只在 Word 侧维护
 docs/企业级数字孪生低代码平台架构设计与实践.md

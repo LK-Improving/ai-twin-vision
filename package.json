@@ -37,6 +37,8 @@
     "db:status": "pnpm --filter @dt/widget-server migration:show",
     "db:check-drift": "node scripts/check-migration-drift.mjs --strict",
     "db:seed": "pnpm --filter @dt/widget-server seed",
+    "openapi:export": "pnpm --filter @dt/widget-server openapi:export",
+    "openapi:check": "pnpm --filter @dt/widget-server openapi:check",
     "prepare": "husky || true"
   },
   "devDependencies": {

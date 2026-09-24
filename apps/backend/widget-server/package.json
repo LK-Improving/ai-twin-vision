@@ -25,6 +25,8 @@
     "migration:run": "pnpm typeorm migration:run",
     "migration:revert": "pnpm typeorm migration:revert",
     "schema:init": "ts-node -r tsconfig-paths/register src/database/scripts/init-schema.ts",
+    "openapi:export": "nest build && node dist/scripts/export-openapi.js",
+    "openapi:check": "nest build && node dist/scripts/export-openapi.js --check",
     "seed": "ts-node -r tsconfig-paths/register src/database/scripts/seed.ts"
   },
   "dependencies": {

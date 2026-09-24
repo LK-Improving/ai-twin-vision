@@ -1,12 +1,13 @@
 import { NestFactory } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
-import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { SwaggerModule } from '@nestjs/swagger';
 import { ValidationPipe, VersioningType } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import compression from 'compression';
 import helmet from 'helmet';
 import * as path from 'node:path';
 import { AppModule } from './app.module';
+import { createSwaggerBuilder } from './config/swagger';
 
 /**
  * 模型/贴图等静态资源扩展名 → Content-Type 映射。
@@ -93,14 +94,9 @@ async function bootstrap(): Promise<void> {
   app.enableShutdownHooks();
 
   // Swagger 文档：生产环境可通过 ENABLE_SWAGGER=false 关闭
+  // 文档定义与 openapi.json 导出共用 config/swagger.ts，避免线上文档与入库契约漂移
   if (process.env.ENABLE_SWAGGER !== 'false') {
-    const doc = new DocumentBuilder()
-      .setTitle('企业级数字孪生低代码平台 API')
-      .setDescription('场景编排、组件管理、数据接入与系统管理的后端接口文档')
-      .setVersion('1.0')
-      .addBearerAuth({ type: 'http', scheme: 'bearer', bearerFormat: 'JWT' }, 'access-token')
-      .build();
-    const document = SwaggerModule.createDocument(app, doc);
+    const document = SwaggerModule.createDocument(app, createSwaggerBuilder().build());
     SwaggerModule.setup(`${apiPrefix}/docs`, app, document, {
       swaggerOptions: { persistAuthorization: true },
     });
