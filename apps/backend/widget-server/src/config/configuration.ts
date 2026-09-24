@@ -40,6 +40,18 @@ export interface AppConfig {
     /** 大屏公开访问票据有效期（秒），用于 /screen/:token 的 WS 握手 */
     screenTicketTtlSec: number;
   };
+  /**
+   * Cesium Ion：长期 token **只存在于服务端**（对账表 D-14）。
+   * 前端不得拿到它，只能用登录态/发布令牌换单资产短令牌。
+   */
+  cesiumIon: {
+    token: string;
+    apiBase: string;
+    /** 短令牌在 Redis 里的缓存上限（秒）；实际 TTL 还会被令牌自身 exp 提前剪掉 */
+    cacheTtlSec: number;
+    /** 访问 Ion API 的硬超时（毫秒），避免上游卡住时挂住请求线程 */
+    timeoutMs: number;
+  };
   jwt: {
     accessSecret: string;
     accessExpiresIn: string;
@@ -115,6 +127,13 @@ export default (): AppConfig => ({
       statusThrottleMs: toNumber(process.env.MQTT_STATUS_THROTTLE_MS, 30_000),
     },
     screenTicketTtlSec: toNumber(process.env.SCREEN_TICKET_TTL_SEC, 7_200),
+  },
+  cesiumIon: {
+    // 空字符串 = 未配置；asset-token 接口会回 503，而不是“默默返回一个能用的令牌”
+    token: process.env.CESIUM_ION_TOKEN ?? '',
+    apiBase: process.env.CESIUM_ION_API_BASE ?? 'https://api.cesium.com/v1',
+    cacheTtlSec: toNumber(process.env.CESIUM_ION_CACHE_TTL_SEC, 3_300),
+    timeoutMs: toNumber(process.env.CESIUM_ION_TIMEOUT_MS, 8_000),
   },
   jwt: {
     accessSecret: process.env.JWT_ACCESS_SECRET ?? 'dev_access_secret',

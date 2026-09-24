@@ -170,6 +170,24 @@ export class SceneService {
     return { sceneId: scene.id, tenantId: scene.tenantId };
   }
 
+  /**
+   * 该发布令牌对应场景**当前真正会加载**的 Ion 影像 assetId 集合。
+   *
+   * 用途是公开大屏签发 Ion 短期令牌时的白名单：那条路由是 @Public 的，
+   * 不设白名单就等于“持一个发布令牌即可让服务端代签任意 Ion 资产”，
+   * 把单租户的 Ion 额度和私有资产暴露给外部。
+   * 只算 `provider === 'ION'` 且未显式关掉的图层，与渲染端 `createImageryLayer` 的取舍一致。
+   */
+  async listPublishedIonAssetIds(token: string): Promise<Set<number>> {
+    const scene = await this.findPublishedByToken(token);
+    const config = deepMerge(DEFAULT_ENGINE_CONFIG, scene.engineConfig as Record<string, any>);
+    return new Set(
+      (config.cesium?.imageryLayers ?? [])
+        .filter((layer) => layer.provider === 'ION' && layer.show !== false)
+        .map((layer) => layer.assetId ?? 1),
+    );
+  }
+
   /** 按发布令牌查找已发布场景；不存在或未发布时抛业务异常 */
   private async findPublishedByToken(token: string): Promise<SceneEntity> {
     if (!token || token.length > 64) {

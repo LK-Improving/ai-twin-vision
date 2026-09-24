@@ -12,6 +12,8 @@ import type { EngineConfig, PerfStats } from '@dt/shared-types';
 
 export { TwinViewer } from './core/twin-viewer';
 export type { TwinViewerOptions, TwinEventName, PickResult } from './core/twin-viewer';
+// Ion 短期令牌解析器：应用侧注入，避免长期令牌进浏览器（对账表 D-14）
+export type { IonAccessTokenResolver } from './cesium/imagery';
 
 export { CoordinateTransform } from './fusion/coordinate';
 export { ModelLoader } from './three/model-loader';

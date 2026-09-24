@@ -7,12 +7,16 @@ import type {
   TilesetConfig,
 } from '@dt/shared-types';
 import { createImageryLayer } from './imagery';
+import type { IonAccessTokenResolver } from './imagery';
 import { createTileset } from './tileset';
 
 export interface CesiumEngineOptions {
   container: HTMLElement;
   config: CesiumConfig;
+  /** 长期令牌：仅“无后端开发模式”的回退路径，上线应用应留空 */
   ionToken?: string;
+  /** 向平台后端换单资产短期令牌（迭代 2.2） */
+  resolveIonAccessToken?: IonAccessTokenResolver;
   cesiumBaseUrl: string;
 }
 
@@ -104,7 +108,11 @@ export class CesiumEngine {
     const viewer = this.viewer;
     if (!viewer) return;
     for (const layerCfg of this.config.imageryLayers) {
-      const layer = await createImageryLayer(layerCfg, this.opts.ionToken);
+      const layer = await createImageryLayer(
+        layerCfg,
+        this.opts.ionToken,
+        this.opts.resolveIonAccessToken,
+      );
       if (layer) {
         viewer.imageryLayers.add(layer);
         this.imageryMap.set(layerCfg.id, layer);
@@ -292,7 +300,11 @@ export class CesiumEngine {
         existing.brightness = cfg.brightness ?? 1;
       } else if (cfg.show) {
         // 仅当 show=true 才创建（createImageryLayer 对 show=false 会返回 undefined）
-        const layer = await createImageryLayer(cfg, this.opts.ionToken);
+        const layer = await createImageryLayer(
+          cfg,
+          this.opts.ionToken,
+          this.opts.resolveIonAccessToken,
+        );
         if (layer) {
           viewer.imageryLayers.add(layer);
           this.imageryMap.set(cfg.id, layer);

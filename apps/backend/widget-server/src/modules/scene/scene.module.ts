@@ -6,6 +6,7 @@ import { SceneService } from './scene.service';
 import { SceneController } from './scene.controller';
 import { ScreenController } from './screen.controller';
 import { GatewayModule } from '../gateway/gateway.module';
+import { CesiumIonModule } from '../cesium-ion/cesium-ion.module';
 
 /**
  * 场景模块（需求模块一 + 模块二的持久化支撑）：
@@ -22,6 +23,8 @@ import { GatewayModule } from '../gateway/gateway.module';
     ]),
     // 提供 RealtimeGateway：用于签发大屏 WS 票据
     GatewayModule,
+    // 提供 CesiumIonService：公开大屏按发布令牌换 Ion 短期令牌
+    CesiumIonModule,
   ],
   controllers: [SceneController, ScreenController],
   providers: [SceneService],

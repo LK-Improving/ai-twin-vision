@@ -21,12 +21,19 @@ function deriveSubdomains(url: string): string {
 }
 
 /**
+ * 取一枚该资产的短期访问令牌（由平台后端用服务端保管的长期令牌签发）。
+ * 返回空表示「拿不到」，这时才回退到 ionToken / Cesium.Ion.defaultAccessToken。
+ */
+export type IonAccessTokenResolver = (assetId: number) => Promise<string | undefined>;
+
+/**
  * 创建单个影像图层。show=false 或创建失败时返回 undefined。
  * 某些 provider（ARCGIS / SINGLE_TILE / ION）为异步构造，因此整体返回 Promise。
  */
 export async function createImageryLayer(
   config: ImageryLayerConfig,
   ionToken?: string,
+  resolveIonAccessToken?: IonAccessTokenResolver,
 ): Promise<Cesium.ImageryLayer | undefined> {
   if (!config.show) return undefined;
   if (!config.url && config.provider !== 'ION') {
@@ -77,12 +84,28 @@ export async function createImageryLayer(
         return new Cesium.ImageryLayer(provider, { alpha: config.alpha ?? 1 });
       }
       case 'ION': {
-        // 无 token 时直接跳过，避免访问 Ion 默认服务（离线场景）
-        if (!ionToken && !Cesium.Ion.defaultAccessToken) {
+        const assetId = config.assetId ?? 1;
+        // 优先走后端换的短期令牌；resolver 缺失或报错时才回退到长期令牌。
+        // 回退路径仍然存在是因为它是「无后端开发模式」的唯一可用选项，
+        // 不能断掉；但它不是安全实现，见对账表 D-14。
+        let shortToken: string | undefined;
+        if (resolveIonAccessToken) {
+          try {
+            shortToken = await resolveIonAccessToken(assetId);
+          } catch (err) {
+            console.warn(
+              `[rendering-engine] ION 影像「${config.name}」换取短期令牌失败，尝试回退长期令牌:`,
+              err,
+            );
+          }
+        }
+        if (!shortToken && !ionToken && !Cesium.Ion.defaultAccessToken) {
           console.warn(`[rendering-engine] ION 影像「${config.name}」缺少 token，已跳过`);
           return undefined;
         }
-        const provider = await Cesium.IonImageryProvider.fromAssetId(config.assetId ?? 1);
+        const provider = await Cesium.IonImageryProvider.fromAssetId(assetId, {
+          ...(shortToken ? { accessToken: shortToken } : {}),
+        });
         return new Cesium.ImageryLayer(provider, { alpha: config.alpha ?? 1 });
       }
       default:

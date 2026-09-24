@@ -22,6 +22,7 @@ export * from './dto/data';
 export * from './dto/realtime';
 export * from './dto/system';
 export * from './dto/ai-scene';
+export * from './dto/cesium-ion';
 
 /** 契约版本，用于前后端兼容性校验 */
 export const CONTRACT_VERSION = '1.0.0';

@@ -15,6 +15,7 @@ import EmptyState from '@/components/ui/EmptyState.vue';
 import BaseButton from '@/components/ui/BaseButton.vue';
 import IconBase from '@/components/ui/IconBase.vue';
 import { getSceneDetailApi } from '@/services/api/scene';
+import { fetchIonAssetToken } from '@/services/api/cesiumIon';
 import { http } from '@/services/request';
 import { realtime } from '@/services/realtime';
 import { useFullscreen } from '@/composables/useFullscreen';
@@ -256,6 +257,9 @@ async function initViewer(): Promise<void> {
   const instance = await TwinViewer.create({
     container: el,
     config: scene.value.config,
+    // 优先走后端换的 Ion 短期令牌（对账表 D-14）；
+    // VITE_CESIUM_TOKEN 只是“无后端/未配置服务端令牌”时的回退路径，上线不应依赖它。
+    resolveIonAccessToken: (assetId) => fetchIonAssetToken(assetId, props.screenToken),
     ionToken: import.meta.env.VITE_CESIUM_TOKEN || undefined,
     readonly: true,
   });

@@ -80,6 +80,14 @@ export enum BizCode {
   ROLE_NOT_FOUND = 50012,
   ROLE_IN_USE = 50013,
   SYSTEM_ROLE_READONLY = 50014,
+
+  // ---------- 50020-50029 Cesium Ion 资产令牌 ----------
+  /** 服务端未配置长期 token：前端应降级为「不加载 ION 图层」而不是报错阻断大屏 */
+  CESIUM_ION_NOT_CONFIGURED = 50020,
+  /** 向 Ion 要 endpoint 失败（网络/上游 4xx、5xx） */
+  CESIUM_ION_ENDPOINT_FAILED = 50021,
+  /** 请求的 assetId 不在该已发布大屏实际引用的 ION 图层里（防把签发接口当开放代理） */
+  CESIUM_ION_ASSET_NOT_ALLOWED = 50022,
 }
 
 /** 错误码 → 默认中文提示 */
@@ -148,6 +156,10 @@ export const BIZ_CODE_MESSAGE: Record<number, string> = {
   [BizCode.ROLE_NOT_FOUND]: '角色不存在',
   [BizCode.ROLE_IN_USE]: '角色已分配用户，无法删除',
   [BizCode.SYSTEM_ROLE_READONLY]: '系统内置角色不可修改',
+
+  [BizCode.CESIUM_ION_NOT_CONFIGURED]: '服务端未配置 Cesium Ion 令牌',
+  [BizCode.CESIUM_ION_ENDPOINT_FAILED]: 'Cesium Ion 资产令牌签发失败',
+  [BizCode.CESIUM_ION_ASSET_NOT_ALLOWED]: '该资产不属于此大屏引用的 Ion 图层',
 };
 
 /** 获取错误码对应的默认文案 */
@@ -170,6 +182,17 @@ export function toHttpStatus(code: number): number {
   }
   if (code === BizCode.PERMISSION_DENIED || code === BizCode.TENANT_EXPIRED) {
     return 403;
+  }
+  // Ion 资产白名单不命中是调用方的越权尝试，不是服务故障，必须留在 4xx
+  if (code === BizCode.CESIUM_ION_ASSET_NOT_ALLOWED) {
+    return 403;
+  }
+  // 未配置 = 能力不具备（503）；上游签发失败 = 网关类错误（502）
+  if (code === BizCode.CESIUM_ION_NOT_CONFIGURED) {
+    return 503;
+  }
+  if (code === BizCode.CESIUM_ION_ENDPOINT_FAILED) {
+    return 502;
   }
   if (
     code === BizCode.SCENE_NOT_FOUND ||
@@ -195,6 +218,7 @@ export function toHttpStatus(code: number): number {
   if (code === BizCode.AI_LLM_FAILED || code === BizCode.AI_GENERATE_FAILED) {
     return 500;
   }
-  // 其余业务错误统一 200 承载（前端按 code 分支），保持 RESTful 语义清晰
+  // 其余业务错误统一回落 400：响应体的 code 才是业务语义的载体，
+  // HTTP 状态只表达传输层类别（BizException 直接用它作为 status，不返 200）。
   return 400;
 }

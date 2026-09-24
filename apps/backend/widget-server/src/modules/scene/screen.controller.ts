@@ -1,9 +1,17 @@
-import { Controller, Get, Logger, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, Logger, Param, Post } from '@nestjs/common';
 import { ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
-import type { ScreenSnapshot, ScreenTicket } from '@dt/shared-types';
+import {
+  BizCode,
+  type IonAssetTokenResult,
+  type ScreenSnapshot,
+  type ScreenTicket,
+} from '@dt/shared-types';
 import { Public } from '../../common/decorators/public.decorator';
+import { BizException } from '../../common/exceptions/biz.exception';
 import { SceneService } from './scene.service';
 import { RealtimeGateway } from '../gateway/realtime.gateway';
+import { CesiumIonService } from '../cesium-ion/cesium-ion.service';
+import { IonAssetTokenDto } from '../cesium-ion/dto/cesium-ion.dto';
 
 /**
  * 大屏公开访问接口（Sprint B）。
@@ -22,6 +30,7 @@ export class ScreenController {
   constructor(
     private readonly sceneService: SceneService,
     private readonly realtime: RealtimeGateway,
+    private readonly cesiumIon: CesiumIonService,
   ) {}
 
   @Get(':token')
@@ -39,5 +48,24 @@ export class ScreenController {
     const { token: ticket, expiresIn } = this.realtime.issueScreenTicket(sceneId, tenantId);
     this.logger.debug(`签发大屏票据 scene=${sceneId}`);
     return { token: ticket, expiresIn, sceneId };
+  }
+
+  @Post(':token/ion-asset-token')
+  @ApiOperation({
+    summary: '用发布令牌换取 Ion 资产短期令牌（仅限该场景引用的 ION 图层，无需登录）',
+  })
+  @ApiParam({ name: 'token', description: '发布访问令牌' })
+  async ionAssetToken(
+    @Param('token') token: string,
+    @Body() dto: IonAssetTokenDto,
+  ): Promise<IonAssetTokenResult> {
+    // 先拿白名单再签发：resolveScreenTarget 内置了“必须是已发布场景”的校验，
+    // 所以非法令牌在这一步就会以 SCENE_NOT_FOUND 拒掉，不会浪费一次 Ion 请求。
+    const allowed = await this.sceneService.listPublishedIonAssetIds(token);
+    if (!allowed.has(dto.assetId)) {
+      this.logger.warn(`大屏请求了不属于该场景的 Ion 资产 asset=${dto.assetId}`);
+      throw new BizException(BizCode.CESIUM_ION_ASSET_NOT_ALLOWED);
+    }
+    return this.cesiumIon.assetToken(dto.assetId);
   }
 }

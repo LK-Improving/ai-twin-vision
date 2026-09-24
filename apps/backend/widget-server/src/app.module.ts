@@ -20,6 +20,7 @@ import { IotModule } from './modules/iot/iot.module';
 import { LogModule } from './modules/log/log.module';
 import { HealthModule } from './modules/health/health.module';
 import { AiModule } from './modules/ai/ai.module';
+import { CesiumIonModule } from './modules/cesium-ion/cesium-ion.module';
 import configuration from './config/configuration';
 
 /**
@@ -68,6 +69,8 @@ const envFilePath = join(rootDir, `.env.${envFileName}`);
     LogModule,
     HealthModule,
     AiModule,
+    // Cesium Ion 长期令牌只活在这个模块里，对外只发单资产短令牌（迭代 2.2）
+    CesiumIonModule,
   ],
   providers: [
     // 全局参数校验：自动剥离未声明字段，数组与嵌套对象一并转换
