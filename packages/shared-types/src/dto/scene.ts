@@ -1,7 +1,7 @@
 import type { PageQuery } from '../common/response';
 import type { SceneType } from '../common/enums';
 import type { DeepPartial, EngineConfig, Transform } from './engine';
-import type { PageSchema, WidgetNode } from './lowcode';
+import type { PageSchema } from './lowcode';
 
 /** 场景列表项 */
 export interface SceneListItem {
@@ -121,7 +121,11 @@ export interface SceneVersionSnapshot extends SceneVersionItem {
   snapshotData: {
     config: EngineConfig;
     components: SceneComponentInstance[];
-    layout?: WidgetNode[];
+    /**
+     * 画布整份 Schema（与写入端一致：发布时经 normalizeLayout 兜底后存入）。
+     * 早先这里写的是 `WidgetNode[]`，与 scene.service 的真实载荷不符，已按实现更正。
+     */
+    layout?: PageSchema;
   };
 }
 

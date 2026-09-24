@@ -3,9 +3,9 @@
  *
  * 通道：Socket.IO，默认路径 /socket.io。
  * 握手鉴权：客户端在 auth 中携带 accessToken（JWT 双 Token 中的 Access Token）。
- * 订阅模型：
- * - 房间 device:{deviceId} —— 遥测与状态按设备分发；
- * - 房间 scene:{sceneId}  —— 场景级事件（告警联动、数据源刷新）按场景分发。
+ * 订阅模型（房间名以 RealtimeGateway.deviceRoom / sceneRoom 为准，带租户前缀做隔离）：
+ * - 房间 `t:{tenantId}:device:{deviceId}` —— 遥测与状态按设备分发；
+ * - 房间 `t:{tenantId}:scene:{sceneId}` —— 场景级事件（告警联动、数据源刷新）按场景分发。
  */
 
 /** 客户端 → 服务端事件名 */
