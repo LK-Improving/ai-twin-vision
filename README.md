@@ -269,8 +269,10 @@ md5 命中即秒传。扩展名走白名单，路径做穿越校验，大小上�
   - 性能：视锥剔除、Web Workers 并行、内存泄漏回归未做基线（迭代 3）；
   - 协同编辑（Yjs）、OpenLayers 2D：**2026-09-23 已拍板均要补做**（迭代 2.1/2.3），当前仍未实现；
     Cesium Ion 已做到“长期令牌不下发”并**真跑上游通过**（`POST /cesium-ion/asset-token`，
-    Redis 缓存；回传的短期 endpoint 取 `layer.json` 实测 200），`VITE_CESIUM_TOKEN` 已删除；
-    本项仍剩一项：把地形/3D Tiles 也接上同一套 endpoint 分派；
+    Redis 缓存；回传的短期 endpoint 取 `layer.json` 实测 200；无登录态大屏已**真出图**——
+    Bing 元数据与 4 张瓦片全 2xx、截图里地球影像清晰可见），`VITE_CESIUM_TOKEN` 已删除；
+    本项仍剩两项：把地形/3D Tiles 也接上同一套 endpoint 分派；给自建 TMS 影像分支找一次
+    真实资产覆盖（当前账号的 imagery 资产全是 BING，那条分支还没端到端跑过）；
   - 多租户配额计费、模板市场化运营、自定义组件 `sourceCode` 执行入口（字段已存但无入口，
     开放时必须复用现成沙箱）。
 

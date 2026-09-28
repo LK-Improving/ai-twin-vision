@@ -134,7 +134,12 @@
 **验证状态（2026-09-28 真跑）**：自建资产 asset 1 换到 endpoint，用回传的 accessToken 取
 `layer.json` 得 **200**（quantized-mesh-1.0、920KB、maxzoom 19）；BING 类 asset 2 透传 options
 且不假造 accessToken；清缓存后首次 `cached=false`、再次 `cached=true`；免登录路由白名单内 201 /
-白名单外 403；全部响应不含长期令牌。详见迭代清单 2.2 实施记录。
+白名单外 403；全部响应不含长期令牌。
+
+**浏览器真出图（2026-09-28）**：无登录态打开 `/screen/:token`，`ion-asset-token` 回 201，
+紧接着 Bing 元数据与 4 张瓦片全部 2xx，无“已跳过图层”告警、无未捕获异常，截图里地球影像清晰可见。
+⚠ 这条路径是 **BING 托管分支**；自建 TMS 分支至今没有真实资产跑过（该账号 imagery 资产全是 BING），
+不得当作“两条分支都已验”。详见迭代清单 2.2 实施记录。
 
 ## 4. 错误码与 HTTP 状态
 
@@ -250,6 +255,6 @@
 | OpenAPI 不含 Socket.IO            | 实时通道只在本文 §7 与 `shared-types/dto/realtime.ts`，无机器可读格式。                                                                                                                                                                                                                                                                                 |
 | `X-Device-Id` 未出现在参数表      | 由拦截器注入、后端从 header 读取，Swagger 未登记为显式参数。                                                                                                                                                                                                                                                                                            |
 | AI 生成端点为 L1 同步             | `tasks/{taskId}` 对 L1 任务直接返回 DONE；异步任务队列未实现，勿按轮询语义消费。                                                                                                                                                                                                                                                                        |
-| Ion 链路剩余项                    | 上游那一跃已真跑通（layer.json 200、Redis 缓存 false→true、白名单内 201 / 外 403）。`VITE_CESIUM_TOKEN` 及其回退分支已于 2026-09-28 删除（含 .env.example 与 env.d.ts）。仍剩一项：                                                                                                                                                                     |
+| Ion 链路剩余项                    | 上游那一跃已真跑通（layer.json 200、Redis 缓存 false→true、白名单内 201 / 外 403）。`VITE_CESIUM_TOKEN` 及其回退分支已于 2026-09-28 删除（含 .env.example 与 env.d.ts）。浏览器已真出图（见 §3.5）。仍剩两项：                                                                                                                                          |
 |                                   | “长期令牌不下发”现在是无条件的（前端已拿不到任何长期令牌）；                                                                                                                                                                                                                                                                                            |
-|                                   | 唯一剩余项：地形与 3D Tiles 还没接 endpoint 分派（本次只改了影像）。                                                                                                                                                                                                                                                                                    |
+|                                   | 剩余两项：① 地形与 3D Tiles 还没接 endpoint 分派（本次只改了影像）；② 自建 TMS 影像分支没被任何真实资产跑过（浏览器验证走的是 BING 分支）。                                                                                                                                                                                                             |
