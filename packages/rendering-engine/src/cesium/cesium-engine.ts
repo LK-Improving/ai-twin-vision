@@ -7,7 +7,7 @@ import type {
   TilesetConfig,
 } from '@dt/shared-types';
 import { createImageryLayer } from './imagery';
-import type { IonAccessTokenResolver } from './imagery';
+import type { IonEndpointResolver } from './imagery';
 import { createTileset } from './tileset';
 
 export interface CesiumEngineOptions {
@@ -15,8 +15,8 @@ export interface CesiumEngineOptions {
   config: CesiumConfig;
   /** 长期令牌：仅“无后端开发模式”的回退路径，上线应用应留空 */
   ionToken?: string;
-  /** 向平台后端换单资产短期令牌（迭代 2.2） */
-  resolveIonAccessToken?: IonAccessTokenResolver;
+  /** 向平台后端换该资产的短期 endpoint（迭代 2.2）；自建与第三方托管资产都走它 */
+  resolveIonEndpoint?: IonEndpointResolver;
   cesiumBaseUrl: string;
 }
 
@@ -42,6 +42,8 @@ export class CesiumEngine {
     // 在任何 Cesium 资源加载前设置静态资源基址（Worker/Asset 等）
     (window as unknown as { CESIUM_BASE_URL?: string }).CESIUM_BASE_URL = this.opts.cesiumBaseUrl;
     if (this.opts.ionToken) {
+      // 注意：ION **影像**图层不再读这个全局默认令牌，只接受后端签发的 endpoint（对账表 D-14）；
+      // 保留该字段是为了其他 Ion 资产类型（地形/3D Tiles）的过渡调用，上线应留空。
       Cesium.Ion.defaultAccessToken = this.opts.ionToken;
     }
 
@@ -108,11 +110,7 @@ export class CesiumEngine {
     const viewer = this.viewer;
     if (!viewer) return;
     for (const layerCfg of this.config.imageryLayers) {
-      const layer = await createImageryLayer(
-        layerCfg,
-        this.opts.ionToken,
-        this.opts.resolveIonAccessToken,
-      );
+      const layer = await createImageryLayer(layerCfg, this.opts.resolveIonEndpoint);
       if (layer) {
         viewer.imageryLayers.add(layer);
         this.imageryMap.set(layerCfg.id, layer);
@@ -300,11 +298,7 @@ export class CesiumEngine {
         existing.brightness = cfg.brightness ?? 1;
       } else if (cfg.show) {
         // 仅当 show=true 才创建（createImageryLayer 对 show=false 会返回 undefined）
-        const layer = await createImageryLayer(
-          cfg,
-          this.opts.ionToken,
-          this.opts.resolveIonAccessToken,
-        );
+        const layer = await createImageryLayer(cfg, this.opts.resolveIonEndpoint);
         if (layer) {
           viewer.imageryLayers.add(layer);
           this.imageryMap.set(cfg.id, layer);

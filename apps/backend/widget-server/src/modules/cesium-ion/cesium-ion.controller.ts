@@ -1,6 +1,6 @@
 import { Body, Controller, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import type { IonAssetTokenResult } from '@dt/shared-types';
+import type { IonAssetEndpointResult } from '@dt/shared-types';
 import { CesiumIonService } from './cesium-ion.service';
 import { IonAssetTokenDto } from './dto/cesium-ion.dto';
 
@@ -21,8 +21,10 @@ export class CesiumIonController {
   constructor(private readonly service: CesiumIonService) {}
 
   @Post('asset-token')
-  @ApiOperation({ summary: '换取指定 Ion 资产的短期访问令牌（长期令牌不下发前端）' })
-  assetToken(@Body() dto: IonAssetTokenDto): Promise<IonAssetTokenResult> {
+  @ApiOperation({
+    summary: '换取指定 Ion 资产的短期 endpoint（url + 单资产短令牌），长期令牌不下发前端',
+  })
+  assetToken(@Body() dto: IonAssetTokenDto): Promise<IonAssetEndpointResult> {
     return this.service.assetToken(dto.assetId);
   }
 }

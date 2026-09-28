@@ -1,14 +1,22 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { BizCode, type IonAssetTokenResult } from '@dt/shared-types';
+import { BizCode, type IonAssetEndpointResult } from '@dt/shared-types';
 import { RedisService } from '../../redis/redis.service';
 import { BizException } from '../../common/exceptions/biz.exception';
 import type { AppConfig } from '../../config/configuration';
 
-/** Ion `/assets/{id}/endpoint` 响应里用到的字段子集（其余字段本服务不关心也不透传） */
+/**
+ * Ion `/assets/{id}/endpoint` 响应里用到的字段子集。
+ * 形状随资产类型变（真跑得到）：自建资产给 url+accessToken，
+ * 第三方托管资产（externalType，如 BING）只给 options。
+ */
 interface IonEndpointPayload {
-  access_token?: string;
-  attributions?: string | null;
+  type?: string;
+  externalType?: string;
+  url?: string;
+  accessToken?: string;
+  options?: { key?: string; url?: string; mapStyle?: string };
+  attributions?: Array<{ html?: string }> | string | null;
 }
 
 const CACHE_PREFIX = 'cesium-ion:asset-token:';
@@ -18,6 +26,20 @@ const CACHE_PREFIX = 'cesium-ion:asset-token:';
  * 表现为影像图层偶发 401，很难排查。
  */
 const RENEW_LEEWAY_SEC = 120;
+
+/**
+ * 上游请求的尝试次数。
+ * 本机实测到“首次连接偶发 1s 内报 ERR_SOCKET_CONNECTION_TIMEOUT、紧接着重试就 200”
+ * （双栈下 IPv6 尝试先失败、回退 IPv4 才成），所以只对**网络层失败**重试；
+ * 上游已经回了 4xx/5xx 就不重复挨。次数取 2，不把它做成退避重试风暴。
+ */
+const UPSTREAM_ATTEMPTS = 2;
+const UPSTREAM_RETRY_DELAY_MS = 300;
+
+/** 重试前的小睡；只给毫秒数，不引入外部依赖 */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 /**
  * Cesium Ion 令牌服务（对账表 D-14 / 迭代 2.2）。
@@ -47,18 +69,19 @@ export class CesiumIonService {
   }
 
   /**
-   * 用长期 token 向 Ion 换一枚该资产的短期访问令牌。
-   * 缓存命中条件：命中记录且距离过期还有 RENEW_LEEWAY_SEC 以上。
+   * 用长期 token 向 Ion 换该资产的短期 endpoint（自建资产含 accessToken，
+   * 第三方托管资产含 options）。
+   * 缓存命中条件：命中且距过期还有 RENEW_LEEWAY_SEC 以上（无 exp 的资产按 TTL 本身控频）。
    */
-  async assetToken(assetId: number): Promise<IonAssetTokenResult> {
+  async assetToken(assetId: number): Promise<IonAssetEndpointResult> {
     const opts = this.options;
     if (!opts?.token) {
       throw new BizException(BizCode.CESIUM_ION_NOT_CONFIGURED);
     }
 
     const key = `${CACHE_PREFIX}${assetId}`;
-    const cached = await this.redis.get<IonAssetTokenResult>(key);
-    if (cached?.accessToken && this.remainSec(cached.expiresAt) > RENEW_LEEWAY_SEC) {
+    const cached = await this.redis.get<IonAssetEndpointResult>(key);
+    if (cached?.type && this.remainSec(cached.expiresAt) > RENEW_LEEWAY_SEC) {
       return { ...cached, cached: true };
     }
 
@@ -78,18 +101,27 @@ export class CesiumIonService {
   private async requestEndpoint(
     assetId: number,
     opts: AppConfig['cesiumIon'],
-  ): Promise<IonAssetTokenResult> {
+  ): Promise<IonAssetEndpointResult> {
     const url = `${opts.apiBase.replace(/\/+$/, '')}/assets/${assetId}/endpoint`;
-    let res: Response;
-    try {
-      res = await fetch(url, {
-        headers: { Authorization: `Bearer ${opts.token}`, Accept: 'application/json' },
-        signal: AbortSignal.timeout(opts.timeoutMs),
-      });
-    } catch (error) {
-      // 只记错误类型与耗时线索，绝不打印请求头（含长期 token）
-      this.logger.warn(`请求 Ion endpoint 失败 asset=${assetId}：${(error as Error).name}`);
-      throw new BizException(BizCode.CESIUM_ION_ENDPOINT_FAILED);
+    let res: Response | undefined;
+    for (let attempt = 1; attempt <= UPSTREAM_ATTEMPTS; attempt += 1) {
+      try {
+        res = await fetch(url, {
+          headers: { Authorization: `Bearer ${opts.token}`, Accept: 'application/json' },
+          signal: AbortSignal.timeout(opts.timeoutMs),
+        });
+        break;
+      } catch (error) {
+        res = undefined;
+        // 只记错误类型，不打印请求头（含长期 token）
+        this.logger.warn(
+          `请求 Ion endpoint 失败 asset=${assetId} 第 ${attempt}/${UPSTREAM_ATTEMPTS} 次：${(error as Error).name}`,
+        );
+        if (attempt < UPSTREAM_ATTEMPTS) await sleep(UPSTREAM_RETRY_DELAY_MS);
+      }
+    }
+    if (!res) {
+      throw new BizException(BizCode.CESIUM_ION_ENDPOINT_FAILED, '无法连接 Cesium Ion 服务');
     }
     if (!res.ok) {
       // 把上游的错误码带出来：配置错（令牌无效）与上游抽风（5xx）在排障上是两回事，
@@ -108,20 +140,44 @@ export class CesiumIonService {
     }
 
     const payload = (await res.json().catch(() => undefined)) as IonEndpointPayload | undefined;
-    const accessToken = payload?.access_token;
-    if (!accessToken) {
-      this.logger.warn(`Ion endpoint 响应缺少 access_token asset=${assetId}`);
+    // 字段名与分派规则以真跑结果为准（不是早期猜测的 access_token / target）：
+    // 自建资产 → url + accessToken；第三方托管（BING 等）→ externalType + options。
+    // 两者都对不上的，宁可报错也不能当成功返回一个用不了的 endpoint。
+    const usable = Boolean(
+      (payload?.url && payload?.accessToken) || (payload?.externalType && payload?.options?.key),
+    );
+    if (!usable || !payload?.type) {
+      this.logger.warn(
+        `Ion endpoint 响应形状不认识 asset=${assetId} type=${payload?.type ?? '-'} ` +
+          `externalType=${payload?.externalType ?? '-'} 有url=${Boolean(payload?.url)} ` +
+          `有accessToken=${Boolean(payload?.accessToken)} 有options=${Boolean(payload?.options)}`,
+      );
       throw new BizException(BizCode.CESIUM_ION_ENDPOINT_FAILED);
     }
 
-    const expSec = this.decodeJwtExp(accessToken);
+    const expSec = payload.accessToken ? this.decodeJwtExp(payload.accessToken) : null;
     return {
       assetId,
-      accessToken,
+      type: payload.type,
+      ...(payload.externalType ? { externalType: payload.externalType } : {}),
+      ...(payload.url ? { url: payload.url } : {}),
+      ...(payload.accessToken ? { accessToken: payload.accessToken } : {}),
+      ...(payload.options ? { options: payload.options } : {}),
       expiresAt: expSec === null ? null : new Date(expSec * 1000).toISOString(),
-      attributions: payload?.attributions ?? null,
+      attributions: this.mergeAttributions(payload.attributions),
       cached: false,
     };
+  }
+
+  /** ion 的署名是 `[{ html }]` 数组，合并成一段 HTML 交给消费端；无署名回 null */
+  private mergeAttributions(raw: IonEndpointPayload['attributions']): string | null {
+    if (typeof raw === 'string') return raw.trim() || null;
+    if (!Array.isArray(raw)) return null;
+    const merged = raw
+      .map((item) => item?.html?.trim())
+      .filter((html): html is string => Boolean(html))
+      .join(' ');
+    return merged || null;
   }
 
   /**
@@ -162,7 +218,10 @@ export class CesiumIonService {
     return Number.isNaN(ts) ? Number.POSITIVE_INFINITY : Math.floor((ts - Date.now()) / 1000);
   }
 
-  /** 缓存时长 = min(配置上限, 令牌剩余 - 提前量)，且不给负数 */
+  /**
+   * 缓存时长 = min(配置上限, 令牌剩余 - 提前量)，且不给负数。
+   * 无 accessToken 的资产（BING 类）拿不到 exp，按配置上限缓存。
+   */
   private ttlFor(expiresAt: string | null, capSec: number): number {
     const remain = this.remainSec(expiresAt);
     if (!Number.isFinite(remain)) return capSec;

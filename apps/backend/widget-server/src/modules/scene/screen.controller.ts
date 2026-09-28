@@ -2,7 +2,7 @@ import { Body, Controller, Get, Logger, Param, Post } from '@nestjs/common';
 import { ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
 import {
   BizCode,
-  type IonAssetTokenResult,
+  type IonAssetEndpointResult,
   type ScreenSnapshot,
   type ScreenTicket,
 } from '@dt/shared-types';
@@ -52,13 +52,13 @@ export class ScreenController {
 
   @Post(':token/ion-asset-token')
   @ApiOperation({
-    summary: '用发布令牌换取 Ion 资产短期令牌（仅限该场景引用的 ION 图层，无需登录）',
+    summary: '用发布令牌换取 Ion 资产短期 endpoint（仅限该场景引用的 ION 图层，无需登录）',
   })
   @ApiParam({ name: 'token', description: '发布访问令牌' })
   async ionAssetToken(
     @Param('token') token: string,
     @Body() dto: IonAssetTokenDto,
-  ): Promise<IonAssetTokenResult> {
+  ): Promise<IonAssetEndpointResult> {
     // 先拿白名单再签发：resolveScreenTarget 内置了“必须是已发布场景”的校验，
     // 所以非法令牌在这一步就会以 SCENE_NOT_FOUND 拒掉，不会浪费一次 Ion 请求。
     const allowed = await this.sceneService.listPublishedIonAssetIds(token);

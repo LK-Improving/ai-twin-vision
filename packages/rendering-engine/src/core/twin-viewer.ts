@@ -14,7 +14,7 @@ import { EntityManager } from './entity-manager';
 import type { TwinEntity, HighlightOptions } from '../types';
 
 import { CesiumEngine } from '../cesium/cesium-engine';
-import type { IonAccessTokenResolver } from '../cesium/imagery';
+import type { IonEndpointResolver } from '../cesium/imagery';
 import { createTileset } from '../cesium/tileset';
 import { ThreeEngine } from '../three/three-engine';
 import { ModelLoader } from '../three/model-loader';
@@ -35,10 +35,10 @@ export interface TwinViewerOptions {
   cesiumBaseUrl?: string;
   ionToken?: string;
   /**
-   * 向平台后端换取该 Ion 资产的短期访问令牌（对账表 D-14）。
+   * 向平台后端换取该资产的短期 endpoint（对账表 D-14）。
    * 不传则 ION 图层回退到 ionToken / 全局默认令牌（仅适合无后端的开发场景）。
    */
-  resolveIonAccessToken?: IonAccessTokenResolver;
+  resolveIonEndpoint?: IonEndpointResolver;
   /** 只读预览模式：禁用编辑态辅助（目前影响拾取外的后续扩展） */
   readonly?: boolean;
 }
@@ -140,7 +140,7 @@ export class TwinViewer {
           container: this.container,
           config: this.config.cesium,
           ionToken: this.options.ionToken,
-          resolveIonAccessToken: this.options.resolveIonAccessToken,
+          resolveIonEndpoint: this.options.resolveIonEndpoint,
           cesiumBaseUrl: this.options.cesiumBaseUrl ?? '/cesium/',
         });
         await this.cesiumEngine.init();

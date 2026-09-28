@@ -12,8 +12,6 @@ interface ImportMetaEnv {
   readonly VITE_WS_URL: string;
   /** 是否启用本地 Mock 适配器 */
   readonly VITE_USE_MOCK: string;
-  /** Cesium Ion Token */
-  readonly VITE_CESIUM_TOKEN: string;
 }
 
 interface ImportMeta {

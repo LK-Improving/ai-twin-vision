@@ -1,5 +1,5 @@
 import * as Cesium from 'cesium';
-import type { ImageryLayerConfig } from '@dt/shared-types';
+import type { ImageryLayerConfig, IonAssetEndpointResult } from '@dt/shared-types';
 
 /**
  * 根据影像图层配置构造对应的 Cesium.ImageryLayer。
@@ -21,10 +21,51 @@ function deriveSubdomains(url: string): string {
 }
 
 /**
- * 取一枚该资产的短期访问令牌（由平台后端用服务端保管的长期令牌签发）。
+ * 取该资产的短期 endpoint（由平台后端用服务端保管的长期令牌签发）。
  * 返回空表示「拿不到」，这时才回退到 ionToken / Cesium.Ion.defaultAccessToken。
  */
-export type IonAccessTokenResolver = (assetId: number) => Promise<string | undefined>;
+export type IonEndpointResolver = (assetId: number) => Promise<IonAssetEndpointResult | undefined>;
+
+/**
+ * 按 ion endpoint 的实际形状选 provider。
+ *
+ * 为什么不用 `Cesium.IonImageryProvider.fromAssetId(assetId, { accessToken })`：
+ * 它会拿那枚短期令牌**再去请求一次** endpoint API，而 ion 对短期令牌这种用法直接回 401
+ * （实测：header 与 query 两种带法都不行）。所以只能自己按 type/externalType 分派。
+ */
+async function createIonImageryProvider(
+  endpoint: IonAssetEndpointResult,
+  layerName: string,
+): Promise<Cesium.ImageryProvider | undefined> {
+  const credit = new Cesium.Credit(endpoint.attributions ?? layerName, true);
+
+  // 第三方托管资产（如 Bing）：ion 只给 options.key，没有自有 url/accessToken
+  if (endpoint.externalType === 'BING' && endpoint.options?.key) {
+    return Cesium.BingMapsImageryProvider.fromUrl(
+      endpoint.options.url ?? 'https://dev.virtualearth.net',
+      {
+        key: endpoint.options.key,
+        ...(endpoint.options.mapStyle
+          ? { mapStyle: endpoint.options.mapStyle as Cesium.BingMapsStyle }
+          : {}),
+      },
+    );
+  }
+
+  // 自建资产：TMS 风格的服务基址，短期令牌走 Authorization 头
+  if (endpoint.url && endpoint.accessToken) {
+    const resource = new Cesium.Resource({
+      url: endpoint.url,
+      headers: { Authorization: `Bearer ${endpoint.accessToken}` },
+    });
+    return Cesium.TileMapServiceImageryProvider.fromUrl(resource, { credit });
+  }
+
+  console.warn(
+    `[rendering-engine] ION 影像「${layerName}」的 endpoint 形状不认识（type=${endpoint.type} externalType=${endpoint.externalType ?? '-'}），已跳过`,
+  );
+  return undefined;
+}
 
 /**
  * 创建单个影像图层。show=false 或创建失败时返回 undefined。
@@ -32,8 +73,7 @@ export type IonAccessTokenResolver = (assetId: number) => Promise<string | undef
  */
 export async function createImageryLayer(
   config: ImageryLayerConfig,
-  ionToken?: string,
-  resolveIonAccessToken?: IonAccessTokenResolver,
+  resolveIonEndpoint?: IonEndpointResolver,
 ): Promise<Cesium.ImageryLayer | undefined> {
   if (!config.show) return undefined;
   if (!config.url && config.provider !== 'ION') {
@@ -85,27 +125,27 @@ export async function createImageryLayer(
       }
       case 'ION': {
         const assetId = config.assetId ?? 1;
-        // 优先走后端换的短期令牌；resolver 缺失或报错时才回退到长期令牌。
-        // 回退路径仍然存在是因为它是「无后端开发模式」的唯一可用选项，
-        // 不能断掉；但它不是安全实现，见对账表 D-14。
-        let shortToken: string | undefined;
-        if (resolveIonAccessToken) {
-          try {
-            shortToken = await resolveIonAccessToken(assetId);
-          } catch (err) {
-            console.warn(
-              `[rendering-engine] ION 影像「${config.name}」换取短期令牌失败，尝试回退长期令牌:`,
-              err,
-            );
-          }
+        // ION 图层只接受后端签发的短期 endpoint（对账表 D-14）。
+        // 已删除“回退到长期令牌”这条路：一是它会把手里那枚长期令牌泄给浏览器；
+        // 二是 Cesium.Ion.defaultAccessToken 本身带一个非空默认值，
+        // 拿它取资产几乎总是上游 401，报错难读——现在换成缺 endpoint 就干净地跳过并告警。
+        let endpoint: IonAssetEndpointResult | undefined;
+        try {
+          endpoint = await resolveIonEndpoint?.(assetId);
+        } catch (err) {
+          console.warn(
+            `[rendering-engine] ION 影像「${config.name}」换取 endpoint 失败，已跳过该图层:`,
+            err,
+          );
         }
-        if (!shortToken && !ionToken && !Cesium.Ion.defaultAccessToken) {
-          console.warn(`[rendering-engine] ION 影像「${config.name}」缺少 token，已跳过`);
+        if (!endpoint) {
+          console.warn(
+            `[rendering-engine] ION 影像「${config.name}」未拿到后端签发的 endpoint（服务端未配 CESIUM_ION_TOKEN 或无权访问该资产），已跳过`,
+          );
           return undefined;
         }
-        const provider = await Cesium.IonImageryProvider.fromAssetId(assetId, {
-          ...(shortToken ? { accessToken: shortToken } : {}),
-        });
+        const provider = await createIonImageryProvider(endpoint, config.name);
+        if (!provider) return undefined;
         return new Cesium.ImageryLayer(provider, { alpha: config.alpha ?? 1 });
       }
       default:
