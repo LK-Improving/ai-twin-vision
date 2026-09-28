@@ -89,32 +89,52 @@
 - 语义：`some`（命中任一即可）、超级管理员放行、**接口未声明权限点则只要求已登录**。
 - 数据隔离在 Service 层按 `tenantId` 收窄，不依赖前端传参。
 
-### 3.5 Cesium Ion 资产令牌（长期令牌不下发）
+### 3.5 Cesium Ion 资产 endpoint（长期令牌不下发）
 
 | 接口                                                  | 鉴权               | 语义                                                                 |
 | ----------------------------------------------------- | ------------------ | -------------------------------------------------------------------- |
-| `POST /api/v1/cesium-ion/asset-token`                 | 登录态（Bearer）   | 编辑器与登录预览用；请求体 `{ assetId }`，返回单资产短期令牌         |
+| `POST /api/v1/cesium-ion/asset-token`                 | 登录态（Bearer）   | 编辑器与登录预览用；请求体 `{ assetId }`，返回该资产的短期 endpoint  |
 | `POST /api/v1/public/screens/{token}/ion-asset-token` | 发布令牌（免登录） | **额外校验 `assetId` 属于该场景引用的 ION 图层**，否则 403 / `50022` |
 
-返回体 `IonAssetTokenResult`：`{ assetId, accessToken, expiresAt, attributions, cached }`。
+两条都是 POST，Nest 默认回 **201**（响应体 `code` 仍为 200）。
 
-- `accessToken` 是 Ion 自己签的**短期 JWT**（约 1 小时），作用域仅限该资产；
-  它不是服务端配置里那枚长期令牌（后者只在 `CESIUM_ION_TOKEN` 与服务端日志之外不存在）。
-- 服务端用 Redis 做热缓存（`cesium-ion:asset-token:<assetId>`），TTL 取
-  「`CESIUM_ION_CACHE_TTL_SEC`」与「令牌 `exp` 往前留出余量」的较小值；
-  **算出来 ≤ 0 时不写缓存**（Redis 对 0/空 TTL 会当永不过期，一枚过期令牌被永久缓存就不可恢复）。
-- 未配置长期令牌 → `503` + `50020`；上游失败或缺 `access_token` → `502` + `50021`。
-  上游回 **401/403** 时，message 会直接点出“令牌被上游拒绝”，并提示确认该 token 未被重新生成、
-  或在服务端所在机器直连 api.cesium.com 复核；日志里还会带上游错误码（只接受 `[A-Z][A-Z_]{0,31}`，
-  不可控文本不回显）。
-  前端吞下后返回 `undefined`，渲染层回退到 `VITE_CESIUM_TOKEN`（过渡路径）或跳过该图层，
-  **不会把一张大屏因为底图令牌失败而白屏**。
-- ⚠ 未验证部分：向 Ion 上游要 endpoint 的真跑结果。2026-09-23 已用真实凭据跑过一次，
-  上游回 `401 INVALID_TOKEN`。已**推翻**上一轮“拿错令牌类型”的说法：该值确实取自
-  `https://ion.cesium.com/tokens` 的 Default Token，而 ion access token 本来就是这个形态
-  （base64url JSON：`nonce/jti/id/iss/aud/iat`）。401 根因待定：凭据已轮换，或本地沙箱出网代理
-  改写了 `Authorization` 头（待用户在自己终端直跑一次 endpoint 请求来区分）。
-  因此本项停在“链路已接、凭据待确认”，接口层正确性由 14 个单测 + 降级/白名单链路验证支撑。
+返回体 `IonAssetEndpointResult`——**字段按资产类型有无，不是全部都有**：
+
+| 字段                  | 何时存在                    | 说明                                      |
+| --------------------- | --------------------------- | ----------------------------------------- |
+| `assetId`             | 总是                        | 请求的资产 ID                             |
+| `type`                | 总是                        | ion 的资源类型，如 `TERRAIN` / `IMAGERY`  |
+| `externalType`        | 第三方托管资产              | 如 `BING`；此时**没有** url/accessToken   |
+| `url` / `accessToken` | 自建资产                    | 资产服务基址 + 该资产的短期令牌（约 1h）  |
+| `options`             | 第三方托管资产              | `{ key, url, mapStyle }`，由 ion 签发     |
+| `expiresAt`           | 有 accessToken 且能解出 exp | ISO 时间；BING 类为 null                  |
+| `attributions`        | 有署名时                    | ion 的 `[{ html }]` 数组已合并成一段 HTML |
+| `cached`              | 总是                        | 是否命中服务端 Redis                      |
+
+三条实现约束（都是真跑出来的，不是设计时想得到的）：
+
+1. **短期 `accessToken` 只能用于访问 `url`**：拿它再去请求
+   `api.cesium.com/v1/assets/{id}/endpoint` 会被拒（实测 401，header 与 query 两种带法都不行）。
+   而 Cesium 的 `IonImageryProvider.fromAssetId(assetId, { accessToken })` 内部正是这么做的，
+   所以**不能走那条 API**；渲染层拿整份 endpoint 自己分派 provider
+   （`externalType === 'BING'` → `BingMapsImageryProvider`；有 `url`+`accessToken` →
+   `TileMapServiceImageryProvider` 带 Authorization 头）。
+2. Redis 热缓存 `cesium-ion:asset-token:<assetId>`，TTL 取「`CESIUM_ION_CACHE_TTL_SEC`」与
+   「令牌 `exp` 留出 120s 余量」的较小值；**算出来 ≤ 0 就不写缓存**（Redis 对 0/空 TTL 当永不过期）。
+3. 上游**网络层失败**会重试一次（实测本机到 api.cesium.com 首次连接偶发 1s 内
+   `ERR_SOCKET_CONNECTION_TIMEOUT`、紧接着就通）；上游已回 4xx/5xx 不重试。
+
+错误语义：未配置长期令牌 → `503` + `50020`；连不上上游 → `502` + `50021`（message「无法连接 Cesium Ion 服务」）；
+上游回 **401/403** → message 直接点出「令牌被上游拒绝」并提示确认 token 未被重新生成，日志带上游错误码
+（只接受 `[A-Z][A-Z_]{0,31}`，不可控文本不回显）。前端吞下后返回 `undefined`，渲染层**直接跳过该图层**
+（原来的 `VITE_CESIUM_TOKEN` 回退已于 2026-09-28 删除：它会把长期令牌泄进前端产物，而且
+`Cesium.Ion.defaultAccessToken` 自带非空默认值，拿它取资产只会得到一个难读的上游 401），
+**不会因为底图令牌失败而整屏白屏**。
+
+**验证状态（2026-09-28 真跑）**：自建资产 asset 1 换到 endpoint，用回传的 accessToken 取
+`layer.json` 得 **200**（quantized-mesh-1.0、920KB、maxzoom 19）；BING 类 asset 2 透传 options
+且不假造 accessToken；清缓存后首次 `cached=false`、再次 `cached=true`；免登录路由白名单内 201 /
+白名单外 403；全部响应不含长期令牌。详见迭代清单 2.2 实施记录。
 
 ## 4. 错误码与 HTTP 状态
 
@@ -218,16 +238,18 @@
 
 ## 9. 已知偏差与待确认
 
-| 项                                | 现状与建议                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Swagger 安全方案名                | 已修：注册名改为 `bearer`，与无参 `@ApiBearerAuth()` 生成的引用一致。此前 security 指向不存在的 `access-token`，Swagger UI 点 Authorize 后试调受保护接口不会带 Authorization 头。                                                                                                                                                                                                                                                                |
-| `openapi:check` 未进 CI           | 脚本与反向用例已在本地验证（内容被改 → exit 1）。接入 `quality` job 待批准；接时需放在 build 之后。                                                                                                                                                                                                                                                                                                                                              |
-| 导出入口必须是编译产物            | 已修：`openapi:export` = `nest build && node dist/scripts/export-openapi.js`。ts-node 直跑源码会绕过 Swagger CLI 插件，导出缺校验字段的降级契约（实测 75 个操作里 50 个与线上不一致）。                                                                                                                                                                                                                                                          |
-| 免鉴权端点在契约里不可辨识        | 未给 `@Public` 路由显式声明 `security: []`，见 §3.2。                                                                                                                                                                                                                                                                                                                                                                                            |
-| `RealtimeClientEvent.PING` 无实现 | 枚举声明了 `ping`，`RealtimeGateway` **没有对应的 `@SubscribeMessage`**；客户端若发该事件不会有任何回应。要么补处理器，要么从枚举里删除（不得保留虚标）。                                                                                                                                                                                                                                                                                        |
-| CORS 允许头与实际不一致           | `main.ts` 的 `allowedHeaders` 含 `X-Request-Id`（全仓无处发送），却不含链路头 `X-Trace-Id`；跨域部署时客户端无法传入自定义 traceId。建议把 `X-Trace-Id` 加入白名单并移除 `X-Request-Id`。                                                                                                                                                                                                                                                        |
-| 部署层的实时/静态路径缺口         | `docker/nginx/nginx.conf`（即 `frontend.Dockerfile` 用的那份）只代理 `/api/` 与 `/ws`：**没有 `/socket.io`、也没有 `/static` 的 location**。按该配置上线时，Socket.IO 握手会落到 SPA fallback（`try_files … /index.html`）、上传的模型 URL 会去 nginx 根目录找文件。`/ws` 注释写的是 Yjs 协同，而后端并无该路径（迭代 2.1 未实现）。归迭代 4.1/6 修正。                                                                                          |
-| OpenAPI 不含 Socket.IO            | 实时通道只在本文 §7 与 `shared-types/dto/realtime.ts`，无机器可读格式。                                                                                                                                                                                                                                                                                                                                                                          |
-| `X-Device-Id` 未出现在参数表      | 由拦截器注入、后端从 header 读取，Swagger 未登记为显式参数。                                                                                                                                                                                                                                                                                                                                                                                     |
-| AI 生成端点为 L1 同步             | `tasks/{taskId}` 对 L1 任务直接返回 DONE；异步任务队列未实现，勿按轮询语义消费。                                                                                                                                                                                                                                                                                                                                                                 |
-| Ion 签发链路未跑通上游            | 接口、缓存、白名单、降级均已真跑验证（401/503/400/404/403 逐个跨过），2026-09-23 拿真实凭据试过，上游回 `401 INVALID_TOKEN`（原因待定：凭据已轮换，或本地沙箱代理改写了 `Authorization` 头；**不是**“拿错令牌类型”——ion token 本就是 `nonce/jti/id/iss/aud/iat` 这个形态），因此“向 Ion 要 endpoint 的那一跃”仍未成功；且 `VITE_CESIUM_TOKEN` 回退路径仍在（无后端开发需要它），所以“长期令牌已不下发”只有在服务端配了令牌且不依赖回退时才成立。 |
+| 项                                | 现状与建议                                                                                                                                                                                                                                                                                                                                              |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Swagger 安全方案名                | 已修：注册名改为 `bearer`，与无参 `@ApiBearerAuth()` 生成的引用一致。此前 security 指向不存在的 `access-token`，Swagger UI 点 Authorize 后试调受保护接口不会带 Authorization 头。                                                                                                                                                                       |
+| `openapi:check` 未进 CI           | 脚本与反向用例已在本地验证（内容被改 → exit 1）。接入 `quality` job 待批准；接时需放在 build 之后。                                                                                                                                                                                                                                                     |
+| 导出入口必须是编译产物            | 已修：`openapi:export` = `nest build && node dist/scripts/export-openapi.js`。ts-node 直跑源码会绕过 Swagger CLI 插件，导出缺校验字段的降级契约（实测 75 个操作里 50 个与线上不一致）。                                                                                                                                                                 |
+| 免鉴权端点在契约里不可辨识        | 未给 `@Public` 路由显式声明 `security: []`，见 §3.2。                                                                                                                                                                                                                                                                                                   |
+| `RealtimeClientEvent.PING` 无实现 | 枚举声明了 `ping`，`RealtimeGateway` **没有对应的 `@SubscribeMessage`**；客户端若发该事件不会有任何回应。要么补处理器，要么从枚举里删除（不得保留虚标）。                                                                                                                                                                                               |
+| CORS 允许头与实际不一致           | `main.ts` 的 `allowedHeaders` 含 `X-Request-Id`（全仓无处发送），却不含链路头 `X-Trace-Id`；跨域部署时客户端无法传入自定义 traceId。建议把 `X-Trace-Id` 加入白名单并移除 `X-Request-Id`。                                                                                                                                                               |
+| 部署层的实时/静态路径缺口         | `docker/nginx/nginx.conf`（即 `frontend.Dockerfile` 用的那份）只代理 `/api/` 与 `/ws`：**没有 `/socket.io`、也没有 `/static` 的 location**。按该配置上线时，Socket.IO 握手会落到 SPA fallback（`try_files … /index.html`）、上传的模型 URL 会去 nginx 根目录找文件。`/ws` 注释写的是 Yjs 协同，而后端并无该路径（迭代 2.1 未实现）。归迭代 4.1/6 修正。 |
+| OpenAPI 不含 Socket.IO            | 实时通道只在本文 §7 与 `shared-types/dto/realtime.ts`，无机器可读格式。                                                                                                                                                                                                                                                                                 |
+| `X-Device-Id` 未出现在参数表      | 由拦截器注入、后端从 header 读取，Swagger 未登记为显式参数。                                                                                                                                                                                                                                                                                            |
+| AI 生成端点为 L1 同步             | `tasks/{taskId}` 对 L1 任务直接返回 DONE；异步任务队列未实现，勿按轮询语义消费。                                                                                                                                                                                                                                                                        |
+| Ion 链路剩余项                    | 上游那一跃已真跑通（layer.json 200、Redis 缓存 false→true、白名单内 201 / 外 403）。`VITE_CESIUM_TOKEN` 及其回退分支已于 2026-09-28 删除（含 .env.example 与 env.d.ts）。仍剩一项：                                                                                                                                                                     |
+|                                   | “长期令牌不下发”现在是无条件的（前端已拿不到任何长期令牌）；                                                                                                                                                                                                                                                                                            |
+|                                   | 唯一剩余项：地形与 3D Tiles 还没接 endpoint 分派（本次只改了影像）。                                                                                                                                                                                                                                                                                    |

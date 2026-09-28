@@ -1108,7 +1108,7 @@
     "/api/v1/public/screens/{token}/ion-asset-token": {
       "post": {
         "operationId": "ScreenController_ionAssetToken",
-        "summary": "用发布令牌换取 Ion 资产短期令牌（仅限该场景引用的 ION 图层，无需登录）",
+        "summary": "用发布令牌换取 Ion 资产短期 endpoint（仅限该场景引用的 ION 图层，无需登录）",
         "parameters": [
           {
             "name": "token",
@@ -1150,7 +1150,7 @@
     "/api/v1/cesium-ion/asset-token": {
       "post": {
         "operationId": "CesiumIonController_assetToken",
-        "summary": "换取指定 Ion 资产的短期访问令牌（长期令牌不下发前端）",
+        "summary": "换取指定 Ion 资产的短期 endpoint（url + 单资产短令牌），长期令牌不下发前端",
         "parameters": [],
         "requestBody": {
           "required": true,

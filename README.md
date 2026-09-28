@@ -19,8 +19,8 @@ Cesium（宏观 GIS）+ Three.js（微观精细模型）双引擎融合的数字
 | 部署     | Docker Compose（开发）+ Nginx（镜像内反代配置）                  |
 
 > 基准文档里的 **OpenLayers（2D 地图）、Caddy、PM2、Yjs 协同编辑、WebAssembly** 当前未落地
-> （OpenLayers 与 Yjs 已于 2026-09-23 拍板要补做）；**Cesium Ion** 只实现了“服务端保管 + 签短期令牌”
-> 这一段，仍没有独立服务。每一项的「承诺 → 现实 → 决定」
+> （OpenLayers 与 Yjs 已于 2026-09-23 拍板要补做）；**Cesium Ion** 已做到“服务端保管 + 只发短期 endpoint”
+> 并真跑上游通过（2026-09-28），但仍没有独立服务，且地形/3D Tiles 的 Ion 入口待接。每一项的「承诺 → 现实 → 决定」
 > 逐条列在 [文档承诺与实现裁剪对账](.agents/Documents/需求分析/文档承诺与实现裁剪对账.md)，
 > 另可参考 [核心模块详细设计（含 DSL）](.agents/Documents/需求分析/核心模块详细设计-编排引擎与DSL.md)，不允许双态漂移。
 
@@ -86,7 +86,8 @@ cp .env.example .env.dev     # .env.dev 已列入 .gitignore，不会入库
 - L3 第三方生成服务（Tripo3D 文本生 3D、高斯泼溅、高德地球、LLM 规划器）**要演示才填**：
   URL 与 Key 同时非空才启用，否则自动降级为程序化生成，不报错。
 - Cesium Ion：`CESIUM_ION_TOKEN` **只填在服务端 env**（留空则 ION 图层不加载，不报错）。
-  前端只拿后端签发的单资产短期令牌，`VITE_CESIUM_TOKEN` 是无后端时的过渡兜底，上线不应依赖。
+  前端只拿后端签发的单资产短期 endpoint；原来的 `VITE_CESIUM_TOKEN` 已删除（它会把长期令牌
+  泄进前端产物），渲染层拿不到 endpoint 就跳过该图层并告警。
 - **端口冲突时的约定：改 env，不改 compose**（迭代 8.4）。`docker compose --env-file .env.dev`
   与后端读的是同一份 env，所以宿主端口映射与连接配置会同步错位。本机 5432/6379 被占用时的写法：
 
@@ -160,7 +161,7 @@ pnpm dev:web                  # http://localhost:5173
 | `pnpm lint:spell`                            | cspell 拼写检查（代码与配置；中文文档正文不纳入）                                                  |
 | `pnpm format`                                | Prettier 格式化                                                                                    |
 | `pnpm build`                                 | 全量构建                                                                                           |
-| `pnpm test`                                  | 跑全部单测（当前 141 个用例；`widgets` 无 `test` 脚本、`code-editor` 靠 `--passWithNoTests` 空跑） |
+| `pnpm test`                                  | 跑全部单测（当前 149 个用例；`widgets` 无 `test` 脚本、`code-editor` 靠 `--passWithNoTests` 空跑） |
 | `pnpm test:e2e`                              | Playwright 端到端冒烟（需先起服务，见下节）                                                        |
 | `pnpm iot:sim`                               | IoT 设备模拟器：持续上报 TRANS-001 遥测（需先 `infra:up:iot`）                                     |
 | `pnpm openapi:export` / `pnpm openapi:check` | 导出 / 校验入库的 OpenAPI 契约（不连数据库，见「接口文档」）                                       |
@@ -267,8 +268,9 @@ md5 命中即秒传。扩展名走白名单，路径做穿越校验，大小上�
   - 协议栈：只有 **MQTT** 一个驱动（`drivers/` 下无 OPC-UA/Modbus）；
   - 性能：视锥剔除、Web Workers 并行、内存泄漏回归未做基线（迭代 3）；
   - 协同编辑（Yjs）、OpenLayers 2D：**2026-09-23 已拍板均要补做**（迭代 2.1/2.3），当前仍未实现；
-    Cesium Ion 已实现“长期令牌不下发”的签发链路（`POST /cesium-ion/asset-token`，Redis 缓存），
-    但向 Ion 上游的**真跑验收需要一枚可用 token**，且地形/3D Tiles 的 Ion 入口尚未接；
+    Cesium Ion 已做到“长期令牌不下发”并**真跑上游通过**（`POST /cesium-ion/asset-token`，
+    Redis 缓存；回传的短期 endpoint 取 `layer.json` 实测 200），`VITE_CESIUM_TOKEN` 已删除；
+    本项仍剩一项：把地形/3D Tiles 也接上同一套 endpoint 分派；
   - 多租户配额计费、模板市场化运营、自定义组件 `sourceCode` 执行入口（字段已存但无入口，
     开放时必须复用现成沙箱）。
 

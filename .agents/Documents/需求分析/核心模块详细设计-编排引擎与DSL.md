@@ -338,22 +338,34 @@ postRender 上；循环里带四个不同频率的子调度，这是设好的而
 
 ### 4.5 Cesium Ion（令牌链路与回退）
 
-长期令牌只存在于服务端 `CESIUM_ION_TOKEN`；对外只发**单资产、约 1 小时**的短期令牌（2026-09-23 实现）。
+长期令牌只存在于服务端 `CESIUM_ION_TOKEN`；对外只发**单资产、短时效**的 endpoint
+（2026-09-23 实现，2026-09-28 真跑上游通过）。
 
-| 环节   | 位置                                                                   | 要点                                                                                  |
-| ------ | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| 签发   | `widget-server/src/modules/cesium-ion/`                                | 拿长期令牌请 Ion 的 `/assets/{id}/endpoint`，只回传短期 JWT 与过期时间                |
-| 缓存   | Redis `cesium-ion:asset-token:<assetId>`                               | TTL = min(配置上限, 令牌 exp − 余量)；**算出 ≤ 0 就不写缓存**，避免过期令牌被永久缓存 |
-| 白名单 | `SceneService.listPublishedIonAssetIds()` + 免登录路由                 | 只允许该已发布场景**当前真会加载**的 ION 图层（`show !== false`），否则 403/`50022`   |
-| 消费   | `imagery.ts` 的 ION 分支 + `TwinViewerOptions.resolveIonAccessToken`   | 优先用短期令牌 `fromAssetId(assetId, { accessToken })`                                |
-| 回退   | `ionToken` / `Cesium.Ion.defaultAccessToken`（即 `VITE_CESIUM_TOKEN`） | 过渡路径，**上线不应依赖**；两者都拿不到时跳过该图层并告警，不抛错                    |
+| 环节   | 位置                                                              | 要点                                                                                                                                                        |
+| ------ | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 签发   | `widget-server/src/modules/cesium-ion/`                           | 拿长期令牌请 Ion 的 `/assets/{id}/endpoint`，原样透传 `type`/`url`/`accessToken`/`externalType`/`options`（字段是 camelCase，不是 `access_token`/`target`） |
+| 缓存   | Redis `cesium-ion:asset-token:<assetId>`                          | TTL = min(配置上限, 令牌 exp − 余量)；**算出 ≤ 0 就不写缓存**，避免过期令牌被永久缓存                                                                       |
+| 重试   | 同上，`UPSTREAM_ATTEMPTS = 2`                                     | 只对**网络层失败**重试一次（本机实测首次连接偶发 1s 内超时、紧接着就通）；4xx/5xx 不重试                                                                    |
+| 白名单 | `SceneService.listPublishedIonAssetIds()` + 免登录路由            | 只允许该已发布场景**当前真会加载**的 ION 图层（`show !== false`），否则 403/`50022`                                                                         |
+| 消费   | `imagery.ts` 的 ION 分支 + `TwinViewerOptions.resolveIonEndpoint` | 拿整份 endpoint 自己选 provider：`externalType==='BING'` → `BingMapsImageryProvider`；有 `url`+`accessToken` → `TileMapServiceImageryProvider`              |
+| 无回退 | 已删除 `VITE_CESIUM_TOKEN`（含 `env.d.ts` 与 `.env.example`）     | 拿不到 endpoint 就**跳过该图层并告警**；不再回退到长期令牌（2026-09-28）                                                                                    |
+
+**为什么要回传整份 endpoint，而不是只给一枚短期令牌**（真跑发现，靠文档猜不出来）：
+ion 的 `accessToken` **只能用于访问 `url` 下的资产服务**，拿它再去请求
+`api.cesium.com/v1/assets/{id}/endpoint` 会被拒（实测 401，header 与 query 两种带法都不行）。
+而 Cesium 1.145 的 `IonImageryProvider.fromAssetId(assetId, { accessToken })` 内部正是这么做的
+（ConstructorOptions 只有 `accessToken`/`server`，无法注入已解析的 endpoint），所以那条路走不通。
+另外，第三方托管资产（`externalType: 'BING'`）根本不给 `url`/`accessToken`，只给
+`options: { key, url, mapStyle }`，所以也不能假设“一定有 accessToken”。
 
 设计上的两个取舍：一是**失败不阻断大屏**（底图令牌拿不到就跳图层，而不是让整屏白屏）；
 二是**不把令牌写进场景 DSL**（`ImageryLayerConfig` 只有 `assetId`，运行时现取），
 否则一枚长期令牌会随快照泄给所有访客。
 
-仍缺：地形与 3D Tiles 的 Ion 资产入口（地形只有 `CesiumTerrainProvider.fromUrl`）；
-向 Ion 上游那一跃的真跑验收（本仓无可用令牌，见迭代清单 2.2）。
+仍缺：地形与 3D Tiles 还没接这套 endpoint 分派（本次只改了影像；地形只有
+`CesiumTerrainProvider.fromUrl`）。已不再缺：`VITE_CESIUM_TOKEN` 回退路径已于 2026-09-28 删除，
+所以“长期令牌不下发浏览器”现在是无条件成立的（`TwinViewerOptions.ionToken` 仅作为其他 Ion
+资产类型的过渡入口保留，ION 影像已不读它）。见迭代清单 2.2。
 
 ## 5. 编辑侧：状态、撤销重做与布局内核
 
