@@ -1,0 +1,35 @@
+# 依赖与构建缓存（容器内重新 pnpm install）
+node_modules
+**/node_modules
+.pnpm-store
+**/.vite
+**/dist
+**/coverage
+*.tsbuildinfo
+
+# 版本控制与文档/治理产物
+.git
+.gitignore
+.agents
+docs
+e2e
+e2e-report
+playwright-report
+test-results
+
+# 敏感环境文件与运行时数据（绝不进入 Docker 构建上下文）
+.env
+.env.*
+!.env.example
+!.env.prod.example
+docker/data
+docker/nginx/certs/*.pem
+docker/nginx/certs/*.key
+docker/nginx/certs/*.crt
+uploads
+backups
+logs
+*.log
+.vscode
+.idea
+.workbuddy

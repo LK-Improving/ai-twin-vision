@@ -156,7 +156,13 @@ export class ThreeEngine {
   /** 推进特效动画并渲染一帧（autoClear=false，手动清后渲染） */
   render(dt: number): void {
     this.effects.update(dt);
-    if (this.composer) {
+    // 仅当存在生效的后处理需求（Bloom 开启或有 Outline 高亮目标）时走 EffectComposer；
+    // 否则直出渲染，避免无意义的离屏多遍 Pass，并保持 renderer.info 的 drawCalls/triangles 统计准确。
+    const needComposer = Boolean(
+      this.composer &&
+      (this.bloomPass || (this.outlinePass && this.outlinePass.selectedObjects.length > 0)),
+    );
+    if (needComposer && this.composer) {
       this.composer.render();
     } else {
       this.renderer.clear();
@@ -194,14 +200,35 @@ export class ThreeEngine {
     }
   }
 
-  /** 释放全部 Three 资源 */
+  /** 释放全部 Three 资源与 WebGL 上下文 */
   destroy(): void {
     this.effects.clear();
+    if (this.outlinePass) {
+      this.outlinePass.selectedObjects = [];
+      this.outlinePass.dispose();
+      this.outlinePass = undefined;
+    }
+    if (this.bloomPass) {
+      this.bloomPass.dispose();
+      this.bloomPass = undefined;
+    }
     this.composer?.dispose();
-    this.bloomPass?.dispose();
-    this.outlinePass?.dispose();
+    this.composer = undefined;
+    this.renderPass = undefined;
+    if (this.ambient) {
+      this.scene.remove(this.ambient);
+      this.ambient = undefined;
+    }
+    if (this.dirLight) {
+      this.scene.remove(this.dirLight);
+      this.dirLight = undefined;
+    }
+    this.scene.clear();
     if (this.renderer) {
+      this.renderer.renderLists?.dispose();
       this.renderer.dispose();
+      // 显式通知浏览器释放 WebGL 上下文，防止 SPA 反复切换场景触达上下文上限
+      this.renderer.forceContextLoss();
       const canvas = this.renderer.domElement;
       if (canvas.parentElement === this.container) {
         this.container.removeChild(canvas);

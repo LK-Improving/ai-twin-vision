@@ -26,6 +26,18 @@ export type { RoamStartOptions } from './interaction/roam';
 export { EffectFactory } from './three/effects';
 export type { EffectType } from './three/effects';
 
+export { OlOverviewMap } from './ol/overview-map';
+export type { OlOverviewMapOptions } from './ol/overview-map';
+export {
+  extractOverviewPois,
+  resolvePoiCartographic,
+  resolveOverviewBaseTileUrl,
+  toOlCoordinate,
+  fromOlCoordinate,
+  buildFlyToViewForPoi,
+} from './ol/poi-projection';
+export type { OverviewPoiItem, ExtractOverviewPoisOptions } from './ol/poi-projection';
+
 export type { PerfStats } from '@dt/shared-types';
 
 /** 创建一份独立的默认引擎配置副本（避免修改共享常量） */

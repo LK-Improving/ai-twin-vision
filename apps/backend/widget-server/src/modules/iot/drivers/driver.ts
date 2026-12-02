@@ -11,9 +11,11 @@ export interface DeviceSubscription {
   tenantId: string;
   deviceId: string;
   deviceCode: string;
-  /** 主题/节点地址等寻址信息（MQTT 为 topic，可含 +/# 通配符） */
+  /** 主题/节点地址等寻址信息（MQTT 为 topic，Modbus 为 endpoint 标识） */
   topic: string;
   qos?: number;
+  /** 协议扩展配置（如 Modbus 的 unitId、轮询周期与点位映射） */
+  config?: Record<string, unknown>;
 }
 
 /** 解析后的标准遥测点 */
@@ -28,10 +30,10 @@ export interface ParsedTelemetryPoint {
 export interface DriverContext {
   /** 报文解析成功：按订阅维度上抛遥测点集合 */
   onMessage(device: DeviceSubscription, rawTopic: string, points: ParsedTelemetryPoint[]): void;
-  /** 设备上下线变化 */
-  onStatus(device: DeviceSubscription, online: boolean): void;
+  /** 设备上下线变化（离线或异常时可附带错误说明） */
+  onStatus(device: DeviceSubscription, online: boolean, errorMessage?: string | null): void;
   /** 驱动级断线/重连：批量标记该驱动下全部设备离线（可选） */
-  onStatusAll?(online: boolean): void;
+  onStatusAll?(online: boolean, errorMessage?: string | null): void;
   /** 驱动级错误（连接失败、重连、解析异常等），不中断服务 */
   onError(source: string, error: Error): void;
 }

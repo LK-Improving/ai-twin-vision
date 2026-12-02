@@ -216,8 +216,7 @@ function commitRename(id: string, value: string): void {
   } else {
     const comp = components.value.find((c) => c.id === id);
     if (comp && v) {
-      comp.name = v;
-      store.dirty = true;
+      store.updateComponent(id, { name: v }, 'rename');
     }
   }
 }

@@ -75,6 +75,7 @@ export default defineConfig(({ mode }) => {
           manualChunks(id: string) {
             if (id.includes('node_modules')) {
               if (id.includes('cesium')) return 'vendor-cesium';
+              if (id.includes('/ol/') || id.includes('\\ol\\')) return 'vendor-ol';
               if (id.includes('three') || id.includes('@dt/rendering-engine'))
                 return 'vendor-three';
               if (id.includes('echarts') || id.includes('zrender')) return 'vendor-echarts';

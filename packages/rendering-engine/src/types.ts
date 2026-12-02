@@ -1,5 +1,5 @@
 import type * as THREE from 'three';
-import type { SceneComponentInstance, CameraView, PerfStats } from '@dt/shared-types';
+import type { SceneComponentInstance, CameraView, Cartographic, PerfStats } from '@dt/shared-types';
 import type { PickResult } from './core/twin-viewer';
 
 /** 实体归属引擎 */
@@ -56,6 +56,7 @@ export interface TwinEventMap {
   'camera-change': CameraView;
   'entity-added': { id: string; engine: EngineName };
   'entity-removed': { id: string };
+  'poi-updated': { id?: string; parentId?: string; cartographic?: Cartographic };
   stats: PerfStats;
   degrade: { reason: string; level: string; detail: 'HIGH' | 'MEDIUM' | 'LOW' | 'HIDDEN' };
   error: { message: string; error?: unknown };

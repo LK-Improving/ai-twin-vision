@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { TwinViewer, type PerfStats } from '@dt/rendering-engine';
+import { TwinViewer, type OverviewPoiItem, type PerfStats } from '@dt/rendering-engine';
 import { WidgetRenderer } from '@dt/widgets';
 import type {
   AlertTriggeredPayload,
+  Cartographic,
   SceneDetail,
   ScreenSnapshot,
   ScreenTicket,
@@ -14,17 +15,20 @@ import SpinnerBox from '@/components/ui/SpinnerBox.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import BaseButton from '@/components/ui/BaseButton.vue';
 import IconBase from '@/components/ui/IconBase.vue';
+import PoiOverviewPanel from '@/components/map/PoiOverviewPanel.vue';
 import { getSceneDetailApi } from '@/services/api/scene';
 import { fetchIonAssetEndpoint } from '@/services/api/cesiumIon';
 import { http } from '@/services/request';
 import { realtime } from '@/services/realtime';
 import { useFullscreen } from '@/composables/useFullscreen';
+import { useToast } from '@/composables/useToast';
 import { EventRuntime } from './runtime/event-runtime';
 import { DataRuntime } from './runtime/data-runtime';
 import { resetScriptSandbox } from '@/sandbox';
 
 const route = useRoute();
 const router = useRouter();
+const toast = useToast();
 const { isFullscreen, toggle: toggleFullscreen } = useFullscreen();
 
 /** 大屏公开模式：由 /screen/:token 传入发布令牌，此时无需登录 */
@@ -66,6 +70,35 @@ let offRealtimeState: (() => void) | null = null;
 /** 公开模式下的实时通道票据（null 表示退化为轮询） */
 const screenTicket = ref<string | null>(null);
 const showStats = ref(false);
+const showOverview = ref(false);
+const selectedPoiId = ref<string | null>(null);
+const resolvedPoiPositions = shallowRef<Map<string, Cartographic>>(new Map());
+
+function refreshResolvedPoiPositions(): void {
+  resolvedPoiPositions.value = viewer.value?.getResolvedPoiPositions() ?? new Map();
+}
+
+function handleOverviewSelectPoi(poi: OverviewPoiItem): void {
+  selectedPoiId.value = poi.id;
+  // 存在激活告警时只定位不覆盖告警高亮
+  viewer.value?.focusPoi(
+    poi.id,
+    {
+      longitude: poi.longitude,
+      latitude: poi.latitude,
+      height: poi.height,
+    },
+    1.2,
+    { highlight: alerts.value.length === 0 },
+  );
+}
+
+function handleCloseOverview(): void {
+  showOverview.value = false;
+  selectedPoiId.value = null;
+  if (alerts.value.length > 0) applyAlertHighlight();
+  else viewer.value?.clearHighlight();
+}
 
 /** 当前激活告警（status=0），用于三维高亮与角标/抽屉 */
 const alerts = ref<AlertTriggeredPayload[]>([]);
@@ -76,6 +109,7 @@ let offAlert: (() => void) | null = null;
 let eventRuntime: EventRuntime | null = null;
 let dataRuntime: DataRuntime | null = null;
 let resizeObserver: ResizeObserver | null = null;
+let unmounted = false;
 
 /** 画布设计尺寸与缩放比：按 fitMode 等比适配容器 */
 const canvasSize = computed(() => {
@@ -253,26 +287,56 @@ async function loadScene(): Promise<void> {
 
 async function initViewer(): Promise<void> {
   const el = canvasRef.value;
-  if (!el || !scene.value) return;
+  if (!el || !scene.value || unmounted) return;
   const instance = await TwinViewer.create({
     container: el,
     config: scene.value.config,
     // Ion 长期令牌不下发浏览器（对账表 D-14）：只注入“向后端换单资产短期 endpoint”的回调。
     // 换不到时渲染层会跳过该 ION 图层并告警，不再回退到前端常量（原来的 VITE_CESIUM_TOKEN 已删除）。
     resolveIonEndpoint: (assetId) => fetchIonAssetEndpoint(assetId, props.screenToken),
+    onError: (detail) => {
+      const msg =
+        detail && typeof detail === 'object' && 'message' in detail
+          ? String((detail as { message?: unknown }).message ?? '')
+          : '';
+      if (msg) toast.error(msg);
+    },
     readonly: true,
   });
+  if (unmounted) {
+    instance.destroy();
+    return;
+  }
   viewer.value = instance;
 
-  // 依次加载三维实体（串行避免瞬时资源竞争）
-  for (const comp of scene.value.components ?? []) {
+  // 先并发加载模型/瓦片/特效实体（ModelLoader 已具备同 URL in-flight 去重），
+  // 再加载 POI 实体，既显著缩短冷启动耗时，又保证 POI 自动吸附命中已就位的模型包围盒。
+  const allComps = scene.value.components ?? [];
+  const baseComps = allComps.filter((c) => c.componentType !== 'POI');
+  const poiComps = allComps.filter((c) => c.componentType === 'POI');
+
+  await Promise.allSettled(
+    baseComps.map((comp) =>
+      instance.addEntity(comp).catch((err) => {
+        console.warn('[preview] 实体加载失败', comp.id, err);
+      }),
+    ),
+  );
+  if (unmounted) {
+    instance.destroy();
+    viewer.value = null;
+    return;
+  }
+  for (const comp of poiComps) {
     try {
       await instance.addEntity(comp);
     } catch (err) {
-      console.warn('[preview] 实体加载失败', comp.id, err);
+      console.warn('[preview] POI 加载失败', comp.id, err);
     }
   }
+  refreshResolvedPoiPositions();
 
+  instance.on('poi-updated', refreshResolvedPoiPositions);
   instance.on('stats', (s: PerfStats) => {
     if (showStats.value) stats.value = s;
   });
@@ -370,19 +434,29 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  unmounted = true;
   window.removeEventListener('keydown', onKeydown);
   offRealtimeState?.();
   offRealtimeState = null;
   offAlert?.();
   offAlert = null;
   eventRuntime?.dispose();
+  eventRuntime = null;
   dataRuntime?.dispose();
+  dataRuntime = null;
+  if (import.meta.env.DEV) {
+    delete (window as unknown as { __dtEventRuntime?: EventRuntime }).__dtEventRuntime;
+  }
   // 释放沙箱线程：防止上一个场景的脚本或定时器跨场景继续运行
   resetScriptSandbox();
   realtime.setScene(null);
   resizeObserver?.disconnect();
+  resizeObserver = null;
   viewer.value?.destroy();
   viewer.value = null;
+  nodes.value = new Map();
+  rootNodes.value = [];
+  flatNodes.value = [];
 });
 
 async function retry(): Promise<void> {
@@ -450,6 +524,15 @@ async function retry(): Promise<void> {
       </button>
       <button
         class="bar-btn"
+        :class="{ active: showOverview }"
+        :title="showOverview ? '关闭二维总览' : '打开二维总览'"
+        data-testid="toggle-overview-btn"
+        @click="showOverview ? handleCloseOverview() : (showOverview = true)"
+      >
+        <IconBase name="map" :size="15" />
+      </button>
+      <button
+        class="bar-btn"
         :title="showStats ? '隐藏性能面板' : '显示性能面板'"
         @click="showStats = !showStats"
       >
@@ -464,6 +547,18 @@ async function retry(): Promise<void> {
       </button>
     </header>
 
+    <!-- OpenLayers 二维总览浮窗（关闭即卸载释放 OpenLayers 资源） -->
+    <div v-if="showOverview && scene" class="overview-float">
+      <PoiOverviewPanel
+        :components="scene.components ?? []"
+        :engine-config="scene.config"
+        :resolved-positions="resolvedPoiPositions"
+        :selected-poi-id="selectedPoiId"
+        @select-poi="handleOverviewSelectPoi"
+        @close="handleCloseOverview"
+      />
+    </div>
+
     <!-- 性能悬浮面板 -->
     <div v-if="showStats && stats" class="stats-panel">
       <div class="stat-row">
@@ -471,8 +566,8 @@ async function retry(): Promise<void> {
         <b :class="{ warn: stats.fps < 30 }">{{ stats.fps }}</b>
       </div>
       <div class="stat-row">
-        <span>显存</span>
-        <b>{{ stats.memoryMb }} MB</b>
+        <span>JS 堆</span>
+        <b>{{ stats.memoryMb === null ? 'N/A' : `${stats.memoryMb} MB` }}</b>
       </div>
       <div class="stat-row">
         <span>DrawCall</span>
@@ -629,6 +724,16 @@ async function retry(): Promise<void> {
 .bar-btn:hover {
   background: rgba(255, 255, 255, 0.12);
   color: #ffffff;
+}
+.bar-btn.active {
+  background: rgba(56, 189, 248, 0.22);
+  color: #38bdf8;
+}
+.overview-float {
+  position: absolute;
+  top: 54px;
+  right: 14px;
+  z-index: 22;
 }
 .stats-panel {
   position: absolute;

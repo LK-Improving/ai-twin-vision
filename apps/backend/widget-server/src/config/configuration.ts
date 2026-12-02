@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { resolve } from 'node:path';
 
 /** 应用配置类型，供 ConfigService 泛型使用 */
 export interface AppConfig {
@@ -37,6 +37,15 @@ export interface AppConfig {
       /** 设备在线状态落库节流窗口（毫秒） */
       statusThrottleMs: number;
     };
+    modbusIngest: {
+      enabled: boolean;
+      defaultHost: string;
+      defaultPort: number;
+      defaultPollIntervalMs: number;
+      defaultTimeoutMs: number;
+      reconnectMinMs: number;
+      reconnectMaxMs: number;
+    };
     /** 大屏公开访问票据有效期（秒），用于 /screen/:token 的 WS 握手 */
     screenTicketTtlSec: number;
   };
@@ -59,7 +68,8 @@ export interface AppConfig {
     refreshExpiresIn: string;
   };
   storage: {
-    driver: 'local' | 's3';
+    /** 当前仅实现 local（本地持久卷）；s3/minio 尚未实现，配置为非 local 将在启动期 fail-fast */
+    driver: 'local';
     localDir: string;
     maxSize: number;
     minio: {
@@ -83,77 +93,131 @@ const toBoolean = (value: string | undefined, fallback = false): boolean => {
   return value === 'true' || value === '1';
 };
 
+const DEV_SECRET_MARKERS = ['dev_access_secret', 'dev_refresh_secret', 'please_change_in_prod'];
+
+function assertStorageDriver(raw: string | undefined): 'local' {
+  const driver = (raw ?? 'local').trim().toLowerCase();
+  if (driver !== 'local') {
+    throw new Error(
+      `不支持的存储模式 STORAGE_DRIVER="${raw}"：当前版本仅实现本地持久卷存储（STORAGE_DRIVER=local），` +
+        'S3/MinIO 对象存储尚未实现，禁止静默降级。请改为 STORAGE_DRIVER=local 或在实现对象存储适配器后再启用。',
+    );
+  }
+  return 'local';
+}
+
+function assertProductionSafety(
+  env: string,
+  cfg: {
+    synchronize: boolean;
+    accessSecret: string;
+    refreshSecret: string;
+  },
+): void {
+  if (env !== 'production') return;
+  if (cfg.synchronize) {
+    throw new Error(
+      '生产环境严禁开启 DB_SYNCHRONIZE=true，请改用版本化迁移（DB_MIGRATIONS_RUN=true 或 pnpm db:migrate）。',
+    );
+  }
+  const isWeak = (s: string) =>
+    !s || s.length < 16 || DEV_SECRET_MARKERS.some((marker) => s.includes(marker));
+  if (isWeak(cfg.accessSecret) || isWeak(cfg.refreshSecret)) {
+    throw new Error(
+      '生产环境必须配置高强度 JWT_ACCESS_SECRET 与 JWT_REFRESH_SECRET（至少 16 位且不可使用开发默认占位符）。',
+    );
+  }
+}
+
 /**
  * 配置工厂：集中读取环境变量，避免业务代码散落 process.env。
  * 多环境通过 .env.dev / .env.test / .env.prod 加载（详细设计 6.1）。
  */
-export default (): AppConfig => ({
-  env: process.env.NODE_ENV ?? 'development',
-  name: process.env.APP_NAME ?? 'digital-twin-platform',
-  port: toNumber(process.env.API_PORT, 3000),
-  apiPrefix: process.env.API_PREFIX ?? 'api',
-  apiVersion: process.env.API_VERSION ?? 'v1',
-  corsOrigins: (process.env.CORS_ORIGINS ?? 'http://localhost:5173')
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean),
-  database: {
-    host: process.env.POSTGRES_HOST ?? 'localhost',
-    port: toNumber(process.env.POSTGRES_PORT, 5432),
-    username: process.env.POSTGRES_USER ?? 'postgres',
-    password: process.env.POSTGRES_PASSWORD ?? 'root',
-    database: process.env.POSTGRES_DB ?? 'digital_twin',
-    poolMin: toNumber(process.env.DB_POOL_MIN, 5),
-    poolMax: toNumber(process.env.DB_POOL_MAX, 20),
-    logging: toBoolean(process.env.DB_LOGGING, false),
-    synchronize: toBoolean(process.env.DB_SYNCHRONIZE, false),
-    // 默认不在应用启动时自动跑迁移：避免“重启意外改库”。
-    // 生产推荐显式打开（DB_MIGRATIONS_RUN=true）并配合部署前备份。
-    migrationsRun: toBoolean(process.env.DB_MIGRATIONS_RUN, false),
-  },
-  redis: {
-    host: process.env.REDIS_HOST ?? 'localhost',
-    port: toNumber(process.env.REDIS_PORT, 6379),
-    password: process.env.REDIS_PASSWORD || undefined,
-    db: toNumber(process.env.REDIS_DB, 0),
-  },
-  realtime: {
-    mqttIngest: {
-      enabled: toBoolean(process.env.MQTT_INGEST_ENABLED, true),
-      defaultBrokerUrl: process.env.MQTT_INGEST_BROKER_URL ?? 'mqtt://localhost:1883',
-      username: process.env.MQTT_INGEST_USERNAME || undefined,
-      password: process.env.MQTT_INGEST_PASSWORD || undefined,
-      clientIdPrefix: process.env.MQTT_INGEST_CLIENT_ID_PREFIX ?? 'dt-ingest',
-      statusThrottleMs: toNumber(process.env.MQTT_STATUS_THROTTLE_MS, 30_000),
+export default (): AppConfig => {
+  const env = process.env.NODE_ENV ?? 'development';
+  const synchronize = toBoolean(process.env.DB_SYNCHRONIZE, false);
+  const accessSecret = process.env.JWT_ACCESS_SECRET ?? 'dev_access_secret';
+  const refreshSecret = process.env.JWT_REFRESH_SECRET ?? 'dev_refresh_secret';
+  const storageDriver = assertStorageDriver(process.env.STORAGE_DRIVER);
+
+  assertProductionSafety(env, { synchronize, accessSecret, refreshSecret });
+
+  return {
+    env,
+    name: process.env.APP_NAME ?? 'digital-twin-platform',
+    port: toNumber(process.env.API_PORT, 3000),
+    apiPrefix: process.env.API_PREFIX ?? 'api',
+    apiVersion: process.env.API_VERSION ?? 'v1',
+    corsOrigins: (process.env.CORS_ORIGINS ?? 'http://localhost:5173')
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean),
+    database: {
+      host: process.env.POSTGRES_HOST ?? 'localhost',
+      port: toNumber(process.env.POSTGRES_PORT, 5432),
+      username: process.env.POSTGRES_USER ?? 'postgres',
+      password: process.env.POSTGRES_PASSWORD ?? 'root',
+      database: process.env.POSTGRES_DB ?? 'digital_twin',
+      poolMin: toNumber(process.env.DB_POOL_MIN, 5),
+      poolMax: toNumber(process.env.DB_POOL_MAX, 20),
+      logging: toBoolean(process.env.DB_LOGGING, false),
+      synchronize,
+      // 默认不在应用启动时自动跑迁移：避免“重启意外改库”。
+      // 生产推荐显式打开（DB_MIGRATIONS_RUN=true）并配合部署前备份。
+      migrationsRun: toBoolean(process.env.DB_MIGRATIONS_RUN, false),
     },
-    screenTicketTtlSec: toNumber(process.env.SCREEN_TICKET_TTL_SEC, 7_200),
-  },
-  cesiumIon: {
-    // 空字符串 = 未配置；asset-token 接口会回 503，而不是“默默返回一个能用的令牌”
-    token: process.env.CESIUM_ION_TOKEN ?? '',
-    apiBase: process.env.CESIUM_ION_API_BASE ?? 'https://api.cesium.com/v1',
-    cacheTtlSec: toNumber(process.env.CESIUM_ION_CACHE_TTL_SEC, 3_300),
-    timeoutMs: toNumber(process.env.CESIUM_ION_TIMEOUT_MS, 8_000),
-  },
-  jwt: {
-    accessSecret: process.env.JWT_ACCESS_SECRET ?? 'dev_access_secret',
-    accessExpiresIn: process.env.JWT_ACCESS_EXPIRES_IN ?? '15m',
-    refreshSecret: process.env.JWT_REFRESH_SECRET ?? 'dev_refresh_secret',
-    refreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN ?? '7d',
-  },
-  storage: {
-    driver: (process.env.STORAGE_DRIVER as 'local' | 's3') ?? 'local',
-    localDir: process.env.LOCAL_STORAGE_DIR
-      ? join(process.cwd(), process.env.LOCAL_STORAGE_DIR)
-      : join(process.cwd(), 'uploads'),
-    maxSize: toNumber(process.env.UPLOAD_MAX_SIZE, 500 * 1024 * 1024),
-    minio: {
-      endPoint: process.env.MINIO_ENDPOINT ?? 'localhost',
-      port: toNumber(process.env.MINIO_PORT, 9000),
-      useSSL: toBoolean(process.env.MINIO_USE_SSL, false),
-      accessKey: process.env.MINIO_ACCESS_KEY ?? 'minioadmin',
-      secretKey: process.env.MINIO_SECRET_KEY ?? 'minioadmin',
-      bucket: process.env.MINIO_BUCKET ?? 'digital-twin',
+    redis: {
+      host: process.env.REDIS_HOST ?? 'localhost',
+      port: toNumber(process.env.REDIS_PORT, 6379),
+      password: process.env.REDIS_PASSWORD || undefined,
+      db: toNumber(process.env.REDIS_DB, 0),
     },
-  },
-});
+    realtime: {
+      mqttIngest: {
+        enabled: toBoolean(process.env.MQTT_INGEST_ENABLED, true),
+        defaultBrokerUrl: process.env.MQTT_INGEST_BROKER_URL ?? 'mqtt://localhost:1883',
+        username: process.env.MQTT_INGEST_USERNAME || undefined,
+        password: process.env.MQTT_INGEST_PASSWORD || undefined,
+        clientIdPrefix: process.env.MQTT_INGEST_CLIENT_ID_PREFIX ?? 'dt-ingest',
+        statusThrottleMs: toNumber(process.env.MQTT_STATUS_THROTTLE_MS, 30_000),
+      },
+      modbusIngest: {
+        enabled: toBoolean(process.env.MODBUS_INGEST_ENABLED, true),
+        defaultHost: process.env.MODBUS_DEFAULT_HOST ?? '127.0.0.1',
+        defaultPort: toNumber(process.env.MODBUS_DEFAULT_PORT, 5020),
+        defaultPollIntervalMs: toNumber(process.env.MODBUS_POLL_INTERVAL_MS, 2_000),
+        defaultTimeoutMs: toNumber(process.env.MODBUS_TIMEOUT_MS, 3_000),
+        reconnectMinMs: toNumber(process.env.MODBUS_RECONNECT_MIN_MS, 1_000),
+        reconnectMaxMs: toNumber(process.env.MODBUS_RECONNECT_MAX_MS, 15_000),
+      },
+      screenTicketTtlSec: toNumber(process.env.SCREEN_TICKET_TTL_SEC, 7_200),
+    },
+    cesiumIon: {
+      // 空字符串 = 未配置；asset-token 接口会回 503，而不是“默默返回一个能用的令牌”
+      token: process.env.CESIUM_ION_TOKEN ?? '',
+      apiBase: process.env.CESIUM_ION_API_BASE ?? 'https://api.cesium.com/v1',
+      cacheTtlSec: toNumber(process.env.CESIUM_ION_CACHE_TTL_SEC, 3_300),
+      timeoutMs: toNumber(process.env.CESIUM_ION_TIMEOUT_MS, 8_000),
+    },
+    jwt: {
+      accessSecret,
+      accessExpiresIn: process.env.JWT_ACCESS_EXPIRES_IN ?? '15m',
+      refreshSecret,
+      refreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN ?? '7d',
+    },
+    storage: {
+      driver: storageDriver,
+      // 使用 path.resolve：同时支持相对路径（./uploads）与容器绝对挂载路径（/app/uploads）
+      localDir: resolve(process.cwd(), process.env.LOCAL_STORAGE_DIR ?? 'uploads'),
+      maxSize: toNumber(process.env.UPLOAD_MAX_SIZE, 500 * 1024 * 1024),
+      minio: {
+        endPoint: process.env.MINIO_ENDPOINT ?? 'localhost',
+        port: toNumber(process.env.MINIO_PORT, 9000),
+        useSSL: toBoolean(process.env.MINIO_USE_SSL, false),
+        accessKey: process.env.MINIO_ACCESS_KEY ?? 'minioadmin',
+        secretKey: process.env.MINIO_SECRET_KEY ?? 'minioadmin',
+        bucket: process.env.MINIO_BUCKET ?? 'digital-twin',
+      },
+    },
+  };
+};

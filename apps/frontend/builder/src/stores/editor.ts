@@ -41,7 +41,17 @@ import type {
   ComponentDetail,
   DataSourceItem,
   PageResult,
+  CollabErrorPayload,
+  CollabMember,
 } from '@dt/shared-types';
+import {
+  SceneCollabSession,
+  writePathValue,
+  type CollabApplySource,
+  type CollabNodePropertyPatch,
+  type CollabStatus,
+  type CollabTransport,
+} from '@/services/collab';
 
 /** 模型资产项（后端 /model-assets 返回，结构以实际接口为准，这里仅声明用到的字段） */
 export interface ModelAssetItem {
@@ -116,7 +126,7 @@ export const useEditorStore = defineStore('editor', () => {
   /** 性能状态栏数据（由引擎 stats 事件写入） */
   const perfStats = ref<PerfStats>({
     fps: 0,
-    memoryMb: 0,
+    memoryMb: null,
     drawCalls: 0,
     triangles: 0,
     entityCount: 0,
@@ -127,6 +137,106 @@ export const useEditorStore = defineStore('editor', () => {
 
   function setCurrentCamera(v: CameraView): void {
     currentCamera.value = { ...v };
+  }
+
+  // -------------------------------------------------------------- Yjs 多人协同态
+  let collabSession: SceneCollabSession | null = null;
+  const collabStatus = ref<CollabStatus>('idle');
+  const collabCanEdit = ref(true);
+  const collabMembers = ref<CollabMember[]>([]);
+  const collabCanUndo = ref(false);
+  const collabCanRedo = ref(false);
+  const collabError = ref<CollabErrorPayload | null>(null);
+  let lastReadOnlyToastAt = 0;
+  /** 记录拖拽/缩放/旋转开始前的原始 rect，确保 commitDrag 携带撤销基线，防止首次撤销删光 rect */
+  const dragStartRects = new Map<string, WidgetRect>();
+  /** 混合撤销/重做来源顺序栈：按真实操作顺序在 collab 与 history 间调度 */
+  const undoOrderStack: Array<'collab' | 'history'> = [];
+  const redoOrderStack: Array<'collab' | 'history'> = [];
+
+  function recordUndoSource(source: 'collab' | 'history'): void {
+    undoOrderStack.push(source);
+    if (undoOrderStack.length > 100) undoOrderStack.shift();
+    redoOrderStack.length = 0;
+  }
+
+  function notifyReadOnlyOnce(): void {
+    const now = Date.now();
+    if (now - lastReadOnlyToastAt > 2000) {
+      lastReadOnlyToastAt = now;
+      toast.warning('当前账号仅有只读权限，无法修改节点属性');
+    }
+  }
+
+  function applyCollabPatches(patches: CollabNodePropertyPatch[], source: CollabApplySource): void {
+    let applied = false;
+    for (const patch of patches) {
+      if (patch.kind === '2D') {
+        const node = findNode(page.value.nodes, patch.nodeId);
+        if (!node) continue;
+        for (const [keyPath, value] of Object.entries(patch.entries)) {
+          writePathValue(node as unknown as Record<string, unknown>, keyPath, value);
+          applied = true;
+        }
+      } else {
+        const comp = components.value.find((c) => c.id === patch.nodeId);
+        if (!comp) continue;
+        for (const [keyPath, value] of Object.entries(patch.entries)) {
+          writePathValue(comp as unknown as Record<string, unknown>, keyPath, value);
+          applied = true;
+        }
+      }
+    }
+    // 仅在具备编辑权限且非初始/重连 sync 时标脏，避免只读用户触发自动保存 403 与离开误拦截
+    if (applied && source !== 'sync' && collabCanEdit.value) {
+      dirty.value = true;
+    }
+  }
+
+  async function startCollab(targetSceneId?: string, transport?: CollabTransport): Promise<void> {
+    const id = targetSceneId ?? sceneId.value;
+    if (!id) return;
+    stopCollab();
+
+    const session = new SceneCollabSession(
+      id,
+      {
+        onApplyNodeEntries: applyCollabPatches,
+        onStatusChange: (snap) => {
+          if (collabSession !== session) return;
+          collabStatus.value = snap.status;
+          collabCanEdit.value = snap.canEdit;
+          collabMembers.value = snap.members;
+          collabCanUndo.value = snap.canUndo;
+          collabCanRedo.value = snap.canRedo;
+          collabError.value = snap.error;
+        },
+      },
+      transport,
+    );
+    collabSession = session;
+    await session.start();
+    // 异步 await 期间若已触发 stopCollab 或切换了场景，直接退出，避免空引用与串会话
+    if (collabSession !== session) return;
+    if (selectedIds.value[0]) {
+      session.setSelectedNode(selectedIds.value[0]);
+    }
+  }
+
+  function stopCollab(): void {
+    if (collabSession) {
+      collabSession.destroy();
+      collabSession = null;
+    }
+    dragStartRects.clear();
+    undoOrderStack.length = 0;
+    redoOrderStack.length = 0;
+    collabStatus.value = 'idle';
+    collabCanEdit.value = true;
+    collabMembers.value = [];
+    collabCanUndo.value = false;
+    collabCanRedo.value = false;
+    collabError.value = null;
   }
 
   // -------------------------------------------------------------- 选中态
@@ -239,11 +349,43 @@ export const useEditorStore = defineStore('editor', () => {
   function commit(mergeKey?: string): void {
     dirty.value = true;
     history.push(makeSnapshot(), mergeKey);
+    recordUndoSource('history');
   }
 
-  /** 拖拽/缩放结束时由交互层调用，合并成单条历史 */
-  function commitDrag(id: string): void {
-    commit(`drag:${id}`);
+  /** 拖拽/缩放/旋转/微调结束时由交互层调用，支持单个或逗号分隔的多选 ID */
+  function commitDrag(idOrCsv: string): void {
+    const ids = idOrCsv
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (collabSession) {
+      if (!collabCanEdit.value) {
+        dragStartRects.clear();
+        notifyReadOnlyOnce();
+        return;
+      }
+      let pushed = false;
+      for (const id of ids) {
+        const node = findNode(page.value.nodes, id);
+        const prevRect = dragStartRects.get(id);
+        dragStartRects.delete(id);
+        if (!node) continue;
+        const ok = collabSession.applyLocalPatch(
+          '2D',
+          id,
+          { rect: deepClone(node.rect) },
+          prevRect ? { rect: prevRect } : undefined,
+        );
+        if (ok) pushed = true;
+      }
+      if (pushed) {
+        recordUndoSource('collab');
+        dirty.value = true;
+      }
+      return;
+    }
+    for (const id of ids) dragStartRects.delete(id);
+    commit(`drag:${idOrCsv}`);
   }
 
   // -------------------------------------------------------------- 节点查找
@@ -481,10 +623,32 @@ export const useEditorStore = defineStore('editor', () => {
   function updateNode(id: string, patch: Partial<WidgetNode>, mergeKey?: string): void {
     const node = findNode(page.value.nodes, id);
     if (!node) return;
+    if (collabSession && !collabCanEdit.value) {
+      notifyReadOnlyOnce();
+      return;
+    }
+    const prevSnapshot = collabSession ? deepClone(node) : undefined;
     const { props, rect, ...rest } = patch;
     Object.assign(node, rest);
     if (rect) node.rect = { ...node.rect, ...rect };
     if (props) node.props = deepMerge(node.props ?? {}, props);
+    if (collabSession) {
+      const replaceSubtrees = Object.prototype.hasOwnProperty.call(patch, 'style')
+        ? ['style']
+        : undefined;
+      const changed = collabSession.applyLocalPatch(
+        '2D',
+        id,
+        patch as Record<string, unknown>,
+        prevSnapshot as unknown as Record<string, unknown>,
+        replaceSubtrees ? { replaceSubtrees } : undefined,
+      );
+      if (changed) {
+        recordUndoSource('collab');
+        dirty.value = true;
+      }
+      return;
+    }
     commit(mergeKey ?? `node:${id}`);
   }
 
@@ -514,10 +678,17 @@ export const useEditorStore = defineStore('editor', () => {
     commit('duplicate');
   }
 
-  /** 拖动/缩放过程中更新矩形（不进栈，松手时由 commitDrag 入栈） */
+  /** 拖动/缩放/旋转过程中更新矩形（不进栈，松手时由 commitDrag 入栈并同步协同） */
   function moveNode(id: string, rect: Partial<WidgetRect>): void {
     const node = findNode(page.value.nodes, id);
     if (!node) return;
+    if (collabSession && !collabCanEdit.value) {
+      notifyReadOnlyOnce();
+      return;
+    }
+    if (!dragStartRects.has(id)) {
+      dragStartRects.set(id, deepClone(node.rect));
+    }
     node.rect = { ...node.rect, ...rect };
     dirty.value = true;
   }
@@ -530,10 +701,28 @@ export const useEditorStore = defineStore('editor', () => {
   ): void {
     const c = components.value.find((x) => x.id === id);
     if (!c) return;
+    if (collabSession && !collabCanEdit.value) {
+      notifyReadOnlyOnce();
+      return;
+    }
+    const prevSnapshot = collabSession ? deepClone(c) : undefined;
     const { position, componentConfig, ...rest } = patch;
     Object.assign(c, rest);
     if (position) c.position = { ...c.position, ...position };
     if (componentConfig) c.componentConfig = { ...c.componentConfig, ...componentConfig };
+    if (collabSession) {
+      const changed = collabSession.applyLocalPatch(
+        '3D',
+        id,
+        patch as Record<string, unknown>,
+        prevSnapshot as unknown as Record<string, unknown>,
+      );
+      if (changed) {
+        recordUndoSource('collab');
+        dirty.value = true;
+      }
+      return;
+    }
     commit(mergeKey ?? `comp:${id}`);
   }
 
@@ -557,13 +746,49 @@ export const useEditorStore = defineStore('editor', () => {
   function toggleNodeVisible(id: string): void {
     const comp = components.value.find((c) => c.id === id);
     if (comp) {
+      if (collabSession && !collabCanEdit.value) {
+        notifyReadOnlyOnce();
+        return;
+      }
+      const prev = collabSession ? deepClone(comp) : undefined;
       comp.visible = !comp.visible;
+      if (collabSession) {
+        const changed = collabSession.applyLocalPatch(
+          '3D',
+          id,
+          { visible: comp.visible },
+          prev as unknown as Record<string, unknown>,
+        );
+        if (changed) {
+          recordUndoSource('collab');
+          dirty.value = true;
+        }
+        return;
+      }
       commit(`vis:${id}`);
       return;
     }
     const node = findNode(page.value.nodes, id);
     if (node) {
+      if (collabSession && !collabCanEdit.value) {
+        notifyReadOnlyOnce();
+        return;
+      }
+      const prev = collabSession ? deepClone(node) : undefined;
       node.visible = !node.visible;
+      if (collabSession) {
+        const changed = collabSession.applyLocalPatch(
+          '2D',
+          id,
+          { visible: node.visible },
+          prev as unknown as Record<string, unknown>,
+        );
+        if (changed) {
+          recordUndoSource('collab');
+          dirty.value = true;
+        }
+        return;
+      }
       commit(`vis:${id}`);
     }
   }
@@ -571,13 +796,49 @@ export const useEditorStore = defineStore('editor', () => {
   function lockNode(id: string): void {
     const comp = components.value.find((c) => c.id === id);
     if (comp) {
+      if (collabSession && !collabCanEdit.value) {
+        notifyReadOnlyOnce();
+        return;
+      }
+      const prev = collabSession ? deepClone(comp) : undefined;
       comp.locked = !comp.locked;
+      if (collabSession) {
+        const changed = collabSession.applyLocalPatch(
+          '3D',
+          id,
+          { locked: comp.locked },
+          prev as unknown as Record<string, unknown>,
+        );
+        if (changed) {
+          recordUndoSource('collab');
+          dirty.value = true;
+        }
+        return;
+      }
       commit(`lock:${id}`);
       return;
     }
     const node = findNode(page.value.nodes, id);
     if (node) {
+      if (collabSession && !collabCanEdit.value) {
+        notifyReadOnlyOnce();
+        return;
+      }
+      const prev = collabSession ? deepClone(node) : undefined;
       node.locked = !node.locked;
+      if (collabSession) {
+        const changed = collabSession.applyLocalPatch(
+          '2D',
+          id,
+          { locked: node.locked },
+          prev as unknown as Record<string, unknown>,
+        );
+        if (changed) {
+          recordUndoSource('collab');
+          dirty.value = true;
+        }
+        return;
+      }
       commit(`lock:${id}`);
     }
   }
@@ -588,6 +849,13 @@ export const useEditorStore = defineStore('editor', () => {
       data: WidgetNode;
     }>;
     if (sel.length < 2) return;
+    if (collabSession && !collabCanEdit.value) {
+      notifyReadOnlyOnce();
+      return;
+    }
+    const prevRects = collabSession
+      ? new Map(sel.map((s) => [s.id, deepClone(s.data.rect)]))
+      : null;
     const rects = sel.map((s) => s.data.rect);
     const minX = Math.min(...rects.map((r) => r.x));
     const maxX = Math.max(...rects.map((r) => r.x + r.width));
@@ -639,6 +907,24 @@ export const useEditorStore = defineStore('editor', () => {
           break;
         }
       }
+    }
+    if (collabSession && prevRects) {
+      let pushed = false;
+      for (const s of sel) {
+        const prevRect = prevRects.get(s.id);
+        const ok = collabSession.applyLocalPatch(
+          '2D',
+          s.id,
+          { rect: deepClone(s.data.rect) },
+          prevRect ? { rect: prevRect } : undefined,
+        );
+        if (ok) pushed = true;
+      }
+      if (pushed) {
+        recordUndoSource('collab');
+        dirty.value = true;
+      }
+      return;
     }
     commit('align');
   }
@@ -717,9 +1003,11 @@ export const useEditorStore = defineStore('editor', () => {
   // -------------------------------------------------------------- 选中/视图
   function selectNodes(ids: string[]): void {
     selectedIds.value = [...ids];
+    collabSession?.setSelectedNode(selectedIds.value[0] ?? null);
   }
   function clearSelection(): void {
     selectedIds.value = [];
+    collabSession?.setSelectedNode(null);
   }
 
   function setActiveRightTab(tab: RightTab): void {
@@ -801,22 +1089,69 @@ export const useEditorStore = defineStore('editor', () => {
   }
 
   // -------------------------------------------------------------- 撤销重做
+  const canUndo = computed(() => collabCanUndo.value || history.canUndo.value);
+  const canRedo = computed(() => collabCanRedo.value || history.canRedo.value);
+
+  function popPreferredSource(
+    orderStack: Array<'collab' | 'history'>,
+    canCollab: boolean,
+    canHistory: boolean,
+  ): 'collab' | 'history' | null {
+    while (orderStack.length > 0) {
+      const top = orderStack.pop()!;
+      if (top === 'collab' && canCollab) return 'collab';
+      if (top === 'history' && canHistory) return 'history';
+    }
+    if (canCollab) return 'collab';
+    if (canHistory) return 'history';
+    return null;
+  }
+
   function undo(): void {
-    const snap = history.undo();
-    if (snap) {
-      applySnapshot(snap);
-      dirty.value = true;
+    const target = popPreferredSource(
+      undoOrderStack,
+      Boolean(collabSession?.canUndo()),
+      history.canUndo.value,
+    );
+    if (target === 'collab' && collabSession?.undo()) {
+      redoOrderStack.push('collab');
+      return;
+    }
+    if (target === 'history') {
+      const snap = history.undo();
+      if (snap) {
+        applySnapshot(snap);
+        // 回退结构性快照后重新叠加 Y.Doc 中的最新协同属性，绝不抹除远端协作者的修改
+        collabSession?.reapplyAllToStore('sync');
+        redoOrderStack.push('history');
+        if (collabCanEdit.value) dirty.value = true;
+      }
     }
   }
   function redo(): void {
-    const snap = history.redo();
-    if (snap) {
-      applySnapshot(snap);
-      dirty.value = true;
+    const target = popPreferredSource(
+      redoOrderStack,
+      Boolean(collabSession?.canRedo()),
+      history.canRedo.value,
+    );
+    if (target === 'collab' && collabSession?.redo()) {
+      undoOrderStack.push('collab');
+      return;
+    }
+    if (target === 'history') {
+      const snap = history.redo();
+      if (snap) {
+        applySnapshot(snap);
+        collabSession?.reapplyAllToStore('sync');
+        undoOrderStack.push('history');
+        if (collabCanEdit.value) dirty.value = true;
+      }
     }
   }
   function resetHistory(): void {
     history.reset(makeSnapshot());
+    undoOrderStack.length = 0;
+    redoOrderStack.length = 0;
   }
 
   // -------------------------------------------------------------- 自动保存
@@ -824,7 +1159,13 @@ export const useEditorStore = defineStore('editor', () => {
   function startAutoSave(): void {
     if (autoSaveTimer) return;
     autoSaveTimer = setInterval(() => {
-      if (dirty.value && autoSaveEnabled.value && sceneId.value && !saving.value) {
+      if (
+        dirty.value &&
+        autoSaveEnabled.value &&
+        collabCanEdit.value &&
+        sceneId.value &&
+        !saving.value
+      ) {
         void save();
       }
     }, 60000);
@@ -888,9 +1229,16 @@ export const useEditorStore = defineStore('editor', () => {
     setTheme,
     globeEnabled,
     setGlobeEnabled,
+    // 协同
+    collabStatus,
+    collabCanEdit,
+    collabMembers,
+    collabError,
+    startCollab,
+    stopCollab,
     // 历史
-    canUndo: history.canUndo,
-    canRedo: history.canRedo,
+    canUndo,
+    canRedo,
     // 动作
     loadScene,
     save,

@@ -1,0 +1,60 @@
+import path from 'node:path';
+import configuration from './configuration';
+
+describe('configuration 存储模式与生产安全校验', () => {
+  const originalEnv = { ...process.env };
+
+  beforeEach(() => {
+    process.env = { ...originalEnv };
+    delete process.env.STORAGE_DRIVER;
+    delete process.env.LOCAL_STORAGE_DIR;
+    delete process.env.NODE_ENV;
+    delete process.env.DB_SYNCHRONIZE;
+    delete process.env.JWT_ACCESS_SECRET;
+    delete process.env.JWT_REFRESH_SECRET;
+  });
+
+  afterAll(() => {
+    process.env = originalEnv;
+  });
+
+  it('默认启用 local 存储模式，且支持绝对路径 LOCAL_STORAGE_DIR', () => {
+    process.env.LOCAL_STORAGE_DIR = path.resolve('/var/lib/dt/uploads');
+    const cfg = configuration();
+    expect(cfg.storage.driver).toBe('local');
+    expect(cfg.storage.localDir).toBe(path.resolve('/var/lib/dt/uploads'));
+  });
+
+  it.each(['s3', 'S3', 'minio', 'oss'])(
+    '未实现的存储模式 STORAGE_DRIVER=%s 启动即 fail-fast',
+    (driver) => {
+      process.env.STORAGE_DRIVER = driver;
+      expect(() => configuration()).toThrow(/仅实现本地持久卷存储/);
+    },
+  );
+
+  it('生产模式禁止 DB_SYNCHRONIZE=true', () => {
+    process.env.NODE_ENV = 'production';
+    process.env.DB_SYNCHRONIZE = 'true';
+    process.env.JWT_ACCESS_SECRET = 'prod_strong_access_secret_0123456789';
+    process.env.JWT_REFRESH_SECRET = 'prod_strong_refresh_secret_0123456789';
+    expect(() => configuration()).toThrow(/DB_SYNCHRONIZE/);
+  });
+
+  it('生产模式禁止使用开发默认占位 JWT 密钥', () => {
+    process.env.NODE_ENV = 'production';
+    process.env.JWT_ACCESS_SECRET = 'dev_access_secret_please_change_in_prod';
+    process.env.JWT_REFRESH_SECRET = 'prod_strong_refresh_secret_0123456789';
+    expect(() => configuration()).toThrow(/JWT_ACCESS_SECRET/);
+  });
+
+  it('生产模式配置强密钥与 local 存储时正常通过', () => {
+    process.env.NODE_ENV = 'production';
+    process.env.STORAGE_DRIVER = 'local';
+    process.env.JWT_ACCESS_SECRET = 'prod_strong_access_secret_0123456789';
+    process.env.JWT_REFRESH_SECRET = 'prod_strong_refresh_secret_0123456789';
+    const cfg = configuration();
+    expect(cfg.env).toBe('production');
+    expect(cfg.storage.driver).toBe('local');
+  });
+});

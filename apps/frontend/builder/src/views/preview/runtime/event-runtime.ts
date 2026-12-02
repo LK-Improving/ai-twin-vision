@@ -290,6 +290,9 @@ export class EventRuntime {
     this.handlers.forEach((off) => off());
     this.handlers = [];
     this.bindings = [];
+    this.entityVisibility.clear();
+    this.ctx.viewer = null;
+    this.ctx.container = null;
   }
 }
 

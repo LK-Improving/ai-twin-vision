@@ -23,11 +23,13 @@
     "axios": "^1.7.5",
     "cesium": "^1.121.0",
     "echarts": "^5.5.1",
+    "ol": "^10.11.0",
     "pinia": "^2.2.2",
     "socket.io-client": "^4.8.3",
     "three": "^0.168.0",
     "vue": "^3.4.38",
-    "vue-router": "^4.4.3"
+    "vue-router": "^4.4.3",
+    "yjs": "^13.6.33"
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^5.1.2",

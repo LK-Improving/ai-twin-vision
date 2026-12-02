@@ -4,9 +4,7 @@ import type { TwinEventMap } from '../types';
 export type TwinEventName = keyof TwinEventMap;
 
 /** 任意事件的载荷类型 */
-type EventPayload<E extends TwinEventName> = TwinEventMap[E] extends void
-  ? void
-  : TwinEventMap[E];
+type EventPayload<E extends TwinEventName> = TwinEventMap[E] extends void ? void : TwinEventMap[E];
 
 /**
  * 轻量类型安全事件总线。
@@ -58,6 +56,11 @@ export class EventBus {
   clear(): void {
     this.handlers.clear();
     this.destroyed = true;
+  }
+
+  /** 查询某事件当前订阅者数量（用于按需跳过高开销事件，如无订阅时的 hover 拾取） */
+  listenerCount(event: TwinEventName): number {
+    return this.handlers.get(event)?.size ?? 0;
   }
 
   /** 当前已注册事件数量（调试用） */

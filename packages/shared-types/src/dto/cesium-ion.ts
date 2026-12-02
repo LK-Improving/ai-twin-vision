@@ -22,7 +22,7 @@
 
 /** POST /api/v1/cesium-ion/asset-token 与 POST /api/v1/public/screens/:token/ion-asset-token 请求体 */
 export interface IonAssetTokenRequest {
-  /** Cesium Ion 资产 ID（对应 ImageryLayerConfig.assetId） */
+  /** Cesium Ion 资产 ID（对应影像、地形或 3D Tiles 的 assetId） */
   assetId: number;
 }
 

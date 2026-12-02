@@ -54,8 +54,15 @@ export class DataRuntime {
   private realtimeUnsubs: Array<() => void> = [];
   /** 绑定 IoT 设备的节点：nodeId → node（用于推送分发与轮询/推送模式切换） */
   private deviceNodes = new Map<string, WidgetNode>();
+  /** 设备 ID → 绑定该设备的节点集合（O(1) 推送路由索引，避免高频推送全表扫描） */
+  private deviceIndex = new Map<string, Set<WidgetNode>>();
   /** 已订阅的设备集合，用于增量订阅与释放 */
   private subscribedDevices = new Set<string>();
+  /** 高频推送合批缓冲：nodeId → 待刷新的最新负载，同一窗口内合并为一次写入 */
+  private pushBuffer = new Map<string, { node: WidgetNode; value: unknown }>();
+  private pushFlushTimer: number | null = null;
+  private readonly pushFlushIntervalMs = 120;
+  private disposed = false;
 
   constructor(opts: DataRuntimeOptions, sandbox: ScriptSandbox = getScriptSandbox()) {
     this.opts = opts;
@@ -137,10 +144,16 @@ export class DataRuntime {
     return [...ids];
   }
 
-  /** 绑定节点 → 维护设备订阅表 */
+  /** 绑定节点 → 维护设备订阅表与 O(1) 索引 */
   private trackDeviceNode(node: WidgetNode, binding: DataBinding): void {
     if (!binding.deviceId) return;
     this.deviceNodes.set(node.id, node);
+    let set = this.deviceIndex.get(binding.deviceId);
+    if (!set) {
+      set = new Set();
+      this.deviceIndex.set(binding.deviceId, set);
+    }
+    set.add(node);
     if (!this.subscribedDevices.has(binding.deviceId)) {
       this.subscribedDevices.add(binding.deviceId);
       this.realtime?.subscribeDevices([binding.deviceId]);
@@ -153,11 +166,14 @@ export class DataRuntime {
     if (!node) return;
     const deviceId = node.dataBinding?.deviceId;
     this.deviceNodes.delete(nodeId);
+    this.pushBuffer.delete(nodeId);
     if (!deviceId) return;
-    const stillBound = [...this.deviceNodes.values()].some(
-      (n) => n.dataBinding?.deviceId === deviceId,
-    );
-    if (!stillBound) {
+    const set = this.deviceIndex.get(deviceId);
+    if (set) {
+      set.delete(node);
+      if (set.size === 0) this.deviceIndex.delete(deviceId);
+    }
+    if (!this.deviceIndex.has(deviceId)) {
       this.subscribedDevices.delete(deviceId);
       this.realtime?.unsubscribeDevices([deviceId]);
     }
@@ -278,22 +294,46 @@ export class DataRuntime {
 
   /**
    * 推送分发（由 RealtimeChannel 遥测事件驱动）：
-   * 找到绑定该设备（且属性匹配）的节点，立即注入推送数据。
+   * 通过 deviceIndex O(1) 定位目标节点，高频推送按 nodeId 合批节流刷新，
+   * 防止 20+ msg/s 遥测导致每帧重复触发 Vue 响应式与 ECharts 全量重绘。
    */
   async dispatchPush(msg: {
     deviceId: string;
     propertyCode?: string;
     value: unknown;
   }): Promise<void> {
-    const targets = [...this.opts.nodes.values()].filter((node) => {
+    if (this.disposed) return;
+    const bound = this.deviceIndex.get(msg.deviceId);
+    if (!bound || bound.size === 0) return;
+
+    let queued = false;
+    for (const node of bound) {
       const b = node.dataBinding;
-      if (!b || b.deviceId !== msg.deviceId) return false;
-      if (b.propertyCode && msg.propertyCode && b.propertyCode !== msg.propertyCode) return false;
-      return true;
-    });
-    for (const node of targets) {
-      const mapped = this.mapFields(msg.value, node.dataBinding!);
-      this.applyData(node, await this.runTransform(mapped, node.dataBinding!));
+      if (!b) continue;
+      if (b.propertyCode && msg.propertyCode && b.propertyCode !== msg.propertyCode) continue;
+      this.pushBuffer.set(node.id, { node, value: msg.value });
+      queued = true;
+    }
+
+    if (queued && this.pushFlushTimer === null) {
+      this.pushFlushTimer = window.setTimeout(() => {
+        this.pushFlushTimer = null;
+        void this.flushPushBuffer();
+      }, this.pushFlushIntervalMs);
+    }
+  }
+
+  /** 将合批窗口内的最新推送值批量写入节点 */
+  private async flushPushBuffer(): Promise<void> {
+    if (this.disposed || this.pushBuffer.size === 0) return;
+    const batch = Array.from(this.pushBuffer.values());
+    this.pushBuffer.clear();
+    for (const { node, value } of batch) {
+      if (this.disposed || !node.dataBinding) return;
+      const mapped = this.mapFields(value, node.dataBinding);
+      const transformed = await this.runTransform(mapped, node.dataBinding);
+      if (this.disposed) return;
+      this.applyData(node, transformed);
     }
   }
 
@@ -303,13 +343,24 @@ export class DataRuntime {
     this.untrackDeviceNode(nodeId);
   }
 
-  /** 释放全部定时器与缓存 */
+  /** 释放全部定时器、取消设备订阅与缓存 */
   dispose(): void {
+    this.disposed = true;
+    if (this.pushFlushTimer !== null) {
+      window.clearTimeout(this.pushFlushTimer);
+      this.pushFlushTimer = null;
+    }
+    this.pushBuffer.clear();
     this.timers.forEach((t) => window.clearInterval(t));
     this.timers.clear();
     this.lastData.clear();
+    // 退出场景前先取消服务端设备订阅，避免后台持续接收无主遥测
+    if (this.subscribedDevices.size > 0) {
+      this.realtime?.unsubscribeDevices([...this.subscribedDevices]);
+    }
     this.detachRealtime();
     this.deviceNodes.clear();
+    this.deviceIndex.clear();
     this.subscribedDevices.clear();
   }
 

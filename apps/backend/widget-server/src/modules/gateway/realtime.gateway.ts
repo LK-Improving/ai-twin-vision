@@ -16,8 +16,16 @@ import type { AppConfig } from '../../config/configuration';
 import {
   RealtimeClientEvent,
   RealtimeServerEvent,
+  type CollabAwarenessPayload,
+  type CollabErrorPayload,
+  type CollabJoinPayload,
+  type CollabLeavePayload,
+  type CollabMembersPayload,
+  type CollabUpdateClientPayload,
+  type CollabUpdateServerPayload,
   type RealtimeSubscribePayload,
 } from '@dt/shared-types';
+import { CollabService, type CollabClientIdentity } from './collab.service';
 
 /**
  * 实时推送网关（Sprint 1）。
@@ -42,6 +50,7 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
   constructor(
     private readonly jwtService: JwtService,
     private readonly config: ConfigService,
+    private readonly collabService: CollabService,
   ) {}
 
   afterInit(): void {
@@ -91,6 +100,20 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
 
   handleDisconnect(client: Socket): void {
     this.logger.debug(`客户端断开：${client.id}`);
+    void this.collabService
+      .handleDisconnect(client.id)
+      .then((notices) => {
+        for (const notice of notices) {
+          const payload: CollabMembersPayload = {
+            sceneId: notice.sceneId,
+            members: notice.members,
+          };
+          this.server?.to(notice.roomKey).emit(RealtimeServerEvent.COLLAB_MEMBERS, payload);
+        }
+      })
+      .catch((err) => {
+        this.logger.error(`断开清理协同会话失败（client=${client.id}）：${String(err)}`);
+      });
   }
 
   @SubscribeMessage(RealtimeClientEvent.SUBSCRIBE)
@@ -119,6 +142,129 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     const user = client.data.user as { tenantId: string } | undefined;
     (payload?.deviceIds ?? []).forEach((id) => client.leave(this.deviceRoom(user!.tenantId, id)));
     if (payload?.sceneId) client.leave(this.sceneRoom(user!.tenantId, payload.sceneId));
+  }
+
+  /* ---------------- Yjs 场景节点属性多人协同（阶段 5 首版） ---------------- */
+
+  @SubscribeMessage(RealtimeClientEvent.COLLAB_JOIN)
+  async handleCollabJoin(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: CollabJoinPayload,
+  ): Promise<void> {
+    const identity = this.extractCollabIdentity(client);
+    const sceneId = payload?.sceneId ?? '';
+    const result = await this.collabService.joinRoom(identity, sceneId, () => client.connected);
+    if (!result.ok) {
+      if (client.connected) {
+        const errPayload: CollabErrorPayload = {
+          sceneId: sceneId || undefined,
+          code: result.code,
+          message: result.message,
+        };
+        client.emit(RealtimeServerEvent.COLLAB_ERROR, errPayload);
+      }
+      return;
+    }
+
+    // 极端竞态下若 await 返回后客户端已断开，立即清理并退出，杜绝幽灵成员
+    if (!client.connected) {
+      await this.collabService.leaveRoom(client.id, identity.tenantId, sceneId);
+      return;
+    }
+
+    await client.join(result.roomKey);
+    client.emit(RealtimeServerEvent.COLLAB_SYNC, result.sync);
+    const membersPayload: CollabMembersPayload = {
+      sceneId,
+      members: result.sync.members,
+    };
+    client.to(result.roomKey).emit(RealtimeServerEvent.COLLAB_MEMBERS, membersPayload);
+  }
+
+  @SubscribeMessage(RealtimeClientEvent.COLLAB_LEAVE)
+  async handleCollabLeave(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: CollabLeavePayload,
+  ): Promise<void> {
+    const identity = this.extractCollabIdentity(client);
+    const sceneId = payload?.sceneId ?? '';
+    if (!sceneId || !identity.tenantId) return;
+
+    const notice = await this.collabService.leaveRoom(client.id, identity.tenantId, sceneId);
+    if (!notice) return;
+    await client.leave(notice.roomKey);
+    const membersPayload: CollabMembersPayload = {
+      sceneId: notice.sceneId,
+      members: notice.members,
+    };
+    this.server?.to(notice.roomKey).emit(RealtimeServerEvent.COLLAB_MEMBERS, membersPayload);
+  }
+
+  @SubscribeMessage(RealtimeClientEvent.COLLAB_UPDATE)
+  async handleCollabUpdate(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: CollabUpdateClientPayload,
+  ): Promise<void> {
+    const identity = this.extractCollabIdentity(client);
+    const sceneId = payload?.sceneId ?? '';
+    const result = await this.collabService.applyClientUpdate(
+      identity,
+      sceneId,
+      payload?.update ?? '',
+    );
+    if (!result.ok) {
+      if (client.connected) {
+        const errPayload: CollabErrorPayload = {
+          sceneId: sceneId || undefined,
+          code: result.code,
+          message: result.message,
+        };
+        client.emit(RealtimeServerEvent.COLLAB_ERROR, errPayload);
+      }
+      return;
+    }
+
+    const broadcastPayload: CollabUpdateServerPayload = {
+      sceneId,
+      update: result.update,
+      senderClientId: client.id,
+      senderUserId: result.senderUserId,
+    };
+    client.to(result.roomKey).emit(RealtimeServerEvent.COLLAB_UPDATE, broadcastPayload);
+  }
+
+  @SubscribeMessage(RealtimeClientEvent.COLLAB_AWARENESS)
+  handleCollabAwareness(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: CollabAwarenessPayload,
+  ): void {
+    const identity = this.extractCollabIdentity(client);
+    const sceneId = payload?.sceneId ?? '';
+    if (!sceneId) return;
+    const updated = this.collabService.updateAwareness(
+      identity,
+      sceneId,
+      payload?.selectedNodeId ?? null,
+    );
+    if (!updated) return;
+    const membersPayload: CollabMembersPayload = {
+      sceneId,
+      members: updated.members,
+    };
+    this.server?.to(updated.roomKey).emit(RealtimeServerEvent.COLLAB_MEMBERS, membersPayload);
+  }
+
+  private extractCollabIdentity(client: Socket): CollabClientIdentity {
+    const user = client.data.user as
+      { userId?: string; tenantId?: string; username?: string } | undefined;
+    const screen = client.data.screen as { sceneId?: string } | undefined;
+    return {
+      clientId: client.id,
+      userId: user?.userId ?? '',
+      tenantId: user?.tenantId ?? '',
+      username: user?.username ?? '',
+      isScreenTicket: Boolean(screen),
+    };
   }
 
   /* ---------------- 大屏公开访问票据（Sprint B） ---------------- */

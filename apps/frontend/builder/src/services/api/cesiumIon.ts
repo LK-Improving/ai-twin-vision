@@ -57,6 +57,28 @@ export function fetchIonAssetEndpoint(
   return task;
 }
 
+function formatIonErrorMessage(e: unknown): string {
+  if (e instanceof ApiError) {
+    if (e.code === BizCode.CESIUM_ION_NOT_CONFIGURED) {
+      return '服务端未配置 Cesium Ion 令牌';
+    }
+    if (e.code === BizCode.CESIUM_ION_ASSET_NOT_ALLOWED) {
+      return '当前大屏未授权访问该 Ion 资产';
+    }
+    if (
+      e.code === 401 ||
+      e.code === 403 ||
+      e.code === BizCode.UNAUTHORIZED ||
+      e.code === BizCode.FORBIDDEN
+    ) {
+      return `访问被拒绝（${e.code}），请检查登录态或资产授权`;
+    }
+    if (e.message) return e.message;
+  }
+  if (e instanceof Error && e.message) return e.message;
+  return '换取 Ion 资产短期令牌失败';
+}
+
 async function request(
   assetId: number,
   screenToken: string | undefined,
@@ -67,8 +89,13 @@ async function request(
     : '/cesium-ion/asset-token';
   try {
     const res = await http.post<IonAssetEndpointResult>(url, { assetId });
-    if (!res?.type) return undefined;
+    if (!res?.type) {
+      throw new Error('后端返回的 Ion endpoint 缺少 type 字段');
+    }
     const parsed = res.expiresAt ? Date.parse(res.expiresAt) : Date.now() + FALLBACK_TTL_MS;
+    if (res.expiresAt && !Number.isNaN(parsed) && parsed <= Date.now()) {
+      throw new Error('后端签发的 Ion 短期令牌已过期');
+    }
     cache.set(assetId, {
       endpoint: res,
       expiresAtMs: Number.isNaN(parsed) ? 0 : parsed,
@@ -76,15 +103,15 @@ async function request(
     });
     return res;
   } catch (e) {
-    // 50020 = 服务端未配置 Ion 令牌，属预期内的「能力不具备」，不刷屏
+    // 令牌被拒（过期/资产不属于该场景）时，本地缓存同样不能再信
+    cache.delete(assetId);
+    const reason = formatIonErrorMessage(e);
     const code = e instanceof ApiError ? e.code : undefined;
     if (code !== BizCode.CESIUM_ION_NOT_CONFIGURED && !warned.has(assetId)) {
       warned.add(assetId);
-      console.warn(`[cesium-ion] 换取资产 ${assetId} 的 endpoint 失败，ION 图层将回退或跳过`, e);
+      console.warn(`[cesium-ion] 换取资产 ${assetId} 的 endpoint 失败：${reason}`, e);
     }
-    // 令牌被拒（过期/资产不属于该场景）时，本地缓存同样不能再信
-    cache.delete(assetId);
-    return undefined;
+    throw new Error(reason);
   }
 }
 

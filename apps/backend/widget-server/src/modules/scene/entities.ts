@@ -1,4 +1,4 @@
-import { Column, Entity, Index } from 'typeorm';
+import { Column, Entity, Index, PrimaryColumn, UpdateDateColumn } from 'typeorm';
 import { BaseEntity, CreateOnlyEntity } from '../../common/entities/base.entity';
 import type { EngineConfig, PageSchema, SceneType, Transform } from '@dt/shared-types';
 
@@ -108,4 +108,33 @@ export class SceneVersionEntity extends CreateOnlyEntity {
 
   @Column({ name: 'creator_id', type: 'uuid' })
   creatorId: string;
+}
+
+/**
+ * 场景 Yjs 多人协同文档持久化表 biz_scene_collab_doc（阶段 5 首版）。
+ * 每个场景仅保留一行合并压缩后的完整 Yjs 二进制状态（Y.encodeStateAsUpdate），
+ * 用于服务端重启恢复与离线重连同步。
+ */
+@Entity('biz_scene_collab_doc')
+@Index('idx_scene_collab_doc_tenant', ['tenantId'])
+export class SceneCollabDocEntity {
+  @PrimaryColumn({ name: 'scene_id', type: 'uuid' })
+  sceneId: string;
+
+  @Column({ name: 'tenant_id', type: 'uuid' })
+  tenantId: string;
+
+  /** Y.encodeStateAsUpdate(doc) 的二进制快照 */
+  @Column({ name: 'doc_state', type: 'bytea' })
+  docState: Buffer;
+
+  /** 落盘递增版本号（便于追踪重启与持久化状态） */
+  @Column({ name: 'version', type: 'int', default: 1 })
+  version: number;
+
+  @Column({ name: 'updated_by', type: 'uuid', nullable: true })
+  updatedBy: string | null;
+
+  @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
+  updatedAt: Date;
 }

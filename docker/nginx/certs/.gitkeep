@@ -1,0 +1,1 @@
+# 生产 TLS 证书挂载目录（fullchain.pem / privkey.pem 严禁提交入库）

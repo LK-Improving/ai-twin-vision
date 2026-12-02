@@ -15,8 +15,20 @@ export function useEcharts(
   watchSource?: () => unknown,
 ) {
   let chart: echarts.ECharts | null = null;
+  let rafId = 0;
 
   const resize = () => chart?.resize();
+
+  const scheduleUpdate = () => {
+    if (!chart || rafId) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      if (chart) {
+        // lazyUpdate: true 让 ECharts 在同一绘制周期内合并多次更新，避免高频数据推送阻塞主线程
+        chart.setOption(buildOption(), { notMerge: true, lazyUpdate: true });
+      }
+    });
+  };
 
   onMounted(() => {
     if (elRef.value) {
@@ -27,19 +39,14 @@ export function useEcharts(
   });
 
   if (watchSource) {
-    watch(
-      watchSource,
-      () => {
-        if (chart) {
-          // 第二个参数 true：不合并，按新配置完全重绘
-          chart.setOption(buildOption(), true);
-        }
-      },
-      { deep: true },
-    );
+    watch(watchSource, scheduleUpdate, { deep: true });
   }
 
   onBeforeUnmount(() => {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
     window.removeEventListener('resize', resize);
     chart?.dispose();
     chart = null;

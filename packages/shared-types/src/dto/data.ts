@@ -80,6 +80,8 @@ export interface DeviceItem {
   connectionConfig: Record<string, unknown>;
   status: number;
   lastOnlineAt: string | null;
+  /** 最近一次驱动接入错误（断线、超时或协议异常时存在，恢复后为 null） */
+  lastError?: string | null;
   createdAt: string;
   updatedAt: string;
 }

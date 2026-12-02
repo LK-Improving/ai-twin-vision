@@ -21,8 +21,8 @@ Cesium（宏观 GIS）+ Three.js（微观精细模型）双引擎融合的数字
 > 基准文档里的 **OpenLayers（2D 地图）、Caddy、PM2、Yjs 协同编辑、WebAssembly** 当前未落地
 > （OpenLayers 与 Yjs 已于 2026-09-23 拍板要补做）；**Cesium Ion** 已做到“服务端保管 + 只发短期 endpoint”
 > 并真跑上游通过（2026-09-28），但仍没有独立服务，且地形/3D Tiles 的 Ion 入口待接。每一项的「承诺 → 现实 → 决定」
-> 逐条列在 [文档承诺与实现裁剪对账](.agents/Documents/需求分析/文档承诺与实现裁剪对账.md)，
-> 另可参考 [核心模块详细设计（含 DSL）](.agents/Documents/需求分析/核心模块详细设计-编排引擎与DSL.md)，不允许双态漂移。
+> 逐条列在 [文档承诺与实现裁剪对账](.agents/docs/文档承诺与实现裁剪对账.md)，
+> 另可参考 [核心模块详细设计（含 DSL）](.agents/docs/核心模块详细设计-编排引擎与DSL.md)，不允许双态漂移。
 
 ## 目录结构
 
@@ -42,7 +42,7 @@ Cesium（宏观 GIS）+ Three.js（微观精细模型）双引擎融合的数字
 ├── docker/                  开发编排（Postgres + Redis + MinIO；Mosquitto 属 iot profile）
 │                            与 backend.Dockerfile / frontend.Dockerfile / nginx.conf / iot-simulator.mjs
 ├── scripts/                 体积棘轮、迁移漂移检查、一次性模型/场景生成脚本
-├── .agents/Documents/       文档产物（需求分析 / 接口设计 / UI设计 / 联调验收）
+├── .agents/docs/            治理与设计文档（TASKS / 详细设计 / 对账 / API协议 / openapi.json）
 └── docs/                    基准架构文档与迭代清单
 ```
 
@@ -237,7 +237,7 @@ Three.js 使用以 `threejs.anchor`（经纬高）为原点的 ENU 局部坐标�
 Three 渲染器 `alpha: true` 且 `pointer-events: none`，所有指针事件落在容器上，
 拾取由统一 `Picker` 处理：**Three raycaster 优先，未命中才回退 Cesium `scene.pick`**。
 渲染循环是 TwinViewer 自己的 `requestAnimationFrame`，LOD 每 200ms、相机事件每 100ms 分频调度。
-细节见[核心模块详细设计](.agents/Documents/需求分析/核心模块详细设计-编排引擎与DSL.md)。
+细节见[核心模块详细设计](.agents/docs/核心模块详细设计-编排引擎与DSL.md)。
 
 ### 统一响应契约
 
@@ -278,11 +278,11 @@ md5 命中即秒传。扩展名走白名单，路径做穿越校验，大小上�
 
 ## 接口文档
 
-| 入口                                                       | 说明                                                                                    |
-| ---------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `http://localhost:3001/api/docs`                           | 运行期 Swagger UI（端口取 `API_PORT`，与后端同进一个进程；`ENABLE_SWAGGER=false` 可关） |
-| [`openapi.json`](.agents/Documents/接口设计/openapi.json)  | 入库的 OpenAPI 3.0 契约（当前 54 条路径 / 77 个操作），**生成物，勿手改**               |
-| [`API接口协议`](.agents/Documents/接口设计/API接口协议.md) | 统一响应、双 Token 与无感续期、错误码→HTTP 回落、分片上传、Socket.IO 事件与重连语义     |
+| 入口                                         | 说明                                                                                    |
+| -------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `http://localhost:3001/api/docs`             | 运行期 Swagger UI（端口取 `API_PORT`，与后端同进一个进程；`ENABLE_SWAGGER=false` 可关） |
+| [`openapi.json`](.agents/docs/openapi.json)  | 入库的 OpenAPI 3.0 契约（当前 54 条路径 / 77 个操作），**生成物，勿手改**               |
+| [`API接口协议`](.agents/docs/API接口协议.md) | 统一响应、双 Token 与无感续期、错误码→HTTP 回落、分片上传、Socket.IO 事件与重连语义     |
 
 ```bash
 pnpm openapi:export   # 改了 Controller/DTO 后重新导出（内部会先 nest build）

@@ -29,8 +29,8 @@ import type { AppConfig } from '../config/configuration';
           database: db.database,
           // 生产环境严禁 synchronize，结构变更走版本化 migration
           synchronize: db.synchronize,
-          // ts-node 与 dist 两种运行形态都能命中（*{.ts,.js} 二选一生效）
-          migrations: [join(__dirname, 'migrations/*{.ts,js}')],
+          // ts-node 与 dist 两种运行形态都能命中
+          migrations: [join(__dirname, 'migrations/*{.ts,.js}')],
           migrationsRun: db.migrationsRun,
           migrationsTableName: 'sys_migrations',
           logging: db.logging ? (['error', 'warn', 'migration'] as const) : ['error'],

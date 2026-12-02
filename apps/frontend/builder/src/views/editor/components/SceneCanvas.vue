@@ -10,11 +10,12 @@
  * 注意：TwinViewer 实例保存在组件内（shallowRef），绝不放进 Pinia，避免响应式代理污染 WebGL 对象。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
-import { TwinViewer } from '@dt/rendering-engine';
-import type { SceneComponentInstance, PerfStats } from '@dt/shared-types';
+import { TwinViewer, type OverviewPoiItem } from '@dt/rendering-engine';
+import type { Cartographic, SceneComponentInstance, PerfStats } from '@dt/shared-types';
 import { useEditorStore } from '@/stores/editor';
 import { storeToRefs } from 'pinia';
 import { useToast } from '@/composables/useToast';
+import { fetchIonAssetEndpoint } from '@/services/api/cesiumIon';
 import {
   useCanvasDrop,
   useCanvasPan,
@@ -26,6 +27,8 @@ import WidgetCanvasLayer, { type GuideLine } from './WidgetCanvasLayer.vue';
 import SelectionOverlay from './SelectionOverlay.vue';
 import AlignGuides from './AlignGuides.vue';
 import CanvasRuler from './CanvasRuler.vue';
+import IconBase from '@/components/ui/IconBase.vue';
+import PoiOverviewPanel from '@/components/map/PoiOverviewPanel.vue';
 
 const store = useEditorStore();
 const toast = useToast();
@@ -47,6 +50,38 @@ const spaceDown = ref(false);
 const boxRect = ref<{ x: number; y: number; w: number; h: number } | null>(null);
 const guides = ref<GuideLine[]>([]);
 const containerSize = ref({ width: 0, height: 0 });
+const showOverview = ref(false);
+const resolvedPoiPositions = shallowRef<Map<string, Cartographic>>(new Map());
+let overviewHighlightedPoiId: string | null = null;
+
+function refreshResolvedPoiPositions(): void {
+  resolvedPoiPositions.value = viewer.value?.getResolvedPoiPositions() ?? new Map();
+}
+
+const selectedPoiId = computed(() => {
+  const firstId = store.selectedIds[0];
+  if (!firstId) return null;
+  const comp = store.components.find((c) => c.id === firstId && c.componentType === 'POI');
+  return comp ? comp.id : null;
+});
+
+function handleOverviewSelectPoi(poi: OverviewPoiItem): void {
+  store.selectNodes([poi.id]);
+  const focused = viewer.value?.focusPoi(poi.id, {
+    longitude: poi.longitude,
+    latitude: poi.latitude,
+    height: poi.height,
+  });
+  overviewHighlightedPoiId = focused ? poi.id : null;
+}
+
+function handleCloseOverview(): void {
+  showOverview.value = false;
+  if (overviewHighlightedPoiId) {
+    viewer.value?.clearHighlight();
+    overviewHighlightedPoiId = null;
+  }
+}
 
 // 实体签名表，用于增量 diff
 const entitySigs = new Map<string, string>();
@@ -117,6 +152,14 @@ onMounted(async () => {
     viewer.value = await TwinViewer.create({
       container: threeRef.value,
       config: deepClone(store.engineConfig),
+      resolveIonEndpoint: (assetId) => fetchIonAssetEndpoint(assetId),
+      onError: (detail) => {
+        const msg =
+          detail && typeof detail === 'object' && 'message' in detail
+            ? String((detail as { message?: unknown }).message ?? '')
+            : '';
+        if (msg) toast.error(msg);
+      },
     });
   } catch (err) {
     toast.error('三维引擎初始化失败');
@@ -125,6 +168,9 @@ onMounted(async () => {
   viewer.value.on('click', onPick);
   viewer.value.on('stats', onStats);
   viewer.value.on('degrade', onDegrade);
+  viewer.value.on('poi-updated', refreshResolvedPoiPositions);
+  viewer.value.on('entity-added', refreshResolvedPoiPositions);
+  viewer.value.on('entity-removed', refreshResolvedPoiPositions);
   viewer.value.on('camera-change', (v) => store.setCurrentCamera(v));
 
   // 首次把已有组件与配置下发
@@ -154,6 +200,16 @@ onBeforeUnmount(() => {
 
 watch(engineConfig, applyConfigDebounced, { deep: true });
 watch(components, reconcileEntities, { deep: true });
+watch(
+  () => store.selectedIds,
+  (ids) => {
+    if (overviewHighlightedPoiId && !ids.includes(overviewHighlightedPoiId)) {
+      viewer.value?.clearHighlight();
+      overviewHighlightedPoiId = null;
+    }
+  },
+  { deep: true },
+);
 
 function measure(): void {
   if (!rootRef.value) return;
@@ -348,6 +404,30 @@ const boxStyle = computed<Record<string, string>>(() => ({
     />
     <div v-if="boxRect" class="box-select" :style="boxStyle" />
 
+    <!-- 二维总览开关与浮窗（关闭即卸载释放 OpenLayers 资源） -->
+    <div class="overview-dock" @mousedown.stop @wheel.stop>
+      <button
+        type="button"
+        class="overview-toggle"
+        :class="{ active: showOverview }"
+        :title="showOverview ? '关闭二维总览' : '打开 OpenLayers 二维总览'"
+        data-testid="editor-toggle-overview-btn"
+        @click="showOverview ? handleCloseOverview() : (showOverview = true)"
+      >
+        <IconBase name="map" :size="14" />
+        <span>二维总览</span>
+      </button>
+      <PoiOverviewPanel
+        v-if="showOverview"
+        :components="components"
+        :engine-config="engineConfig"
+        :resolved-positions="resolvedPoiPositions"
+        :selected-poi-id="selectedPoiId"
+        @select-poi="handleOverviewSelectPoi"
+        @close="handleCloseOverview"
+      />
+    </div>
+
     <!-- 缩放提示 -->
     <div class="canvas-hint">滚轮平移 · Ctrl+滚轮缩放 · 空格拖拽平移 · 拖拽空白框选</div>
   </div>
@@ -434,5 +514,38 @@ const boxStyle = computed<Record<string, string>>(() => ({
   z-index: 6;
   pointer-events: none;
   user-select: none;
+}
+.overview-dock {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+.overview-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  background: rgba(8, 18, 34, 0.86);
+  color: #cbd5e1;
+  font-size: 12px;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  transition:
+    background 0.15s,
+    color 0.15s,
+    border-color 0.15s;
+}
+.overview-toggle:hover,
+.overview-toggle.active {
+  background: rgba(14, 116, 144, 0.36);
+  border-color: rgba(56, 189, 248, 0.72);
+  color: #ffffff;
 }
 </style>

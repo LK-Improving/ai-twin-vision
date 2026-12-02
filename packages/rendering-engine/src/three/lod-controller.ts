@@ -55,10 +55,11 @@ export class LodController {
   }
 
   /**
-   * 根据 FPS / 显存评估是否应继续降级。
+   * 根据 FPS / 内存评估是否应继续降级。
    * 返回是否发生降级变化，以及当前降级层级（用于 emit 'degrade'）。
+   * memoryMb 为 null（浏览器不提供可靠内存指标）时跳过内存阈值判定。
    */
-  considerDegrade(fps: number, memoryMb: number): { changed: boolean; level: number } {
+  considerDegrade(fps: number, memoryMb: number | null): { changed: boolean; level: number } {
     const maxOffset = DETAIL_ORDER.length - 1;
     if (!this.config.enabled || this.degradeOffset >= maxOffset) {
       return { changed: false, level: this.degradeOffset };
@@ -66,7 +67,7 @@ export class LodController {
     const fpsTh = this.config.autoDegradeFps ?? 0;
     const memTh = this.config.autoDegradeMemoryMb ?? 0;
     const fpsBad = fpsTh > 0 && fps < fpsTh;
-    const memBad = memTh > 0 && memoryMb > memTh;
+    const memBad = memoryMb !== null && memTh > 0 && memoryMb > memTh;
     if (fpsBad || memBad) {
       this.degradeOffset += 1;
       return { changed: true, level: this.degradeOffset };

@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { randomBytes } from 'node:crypto';
 import { DataSource, In, Repository } from 'typeorm';
@@ -22,6 +22,7 @@ import {
 } from '@dt/shared-types';
 import { SceneComponentEntity, SceneEntity, SceneVersionEntity } from './entities';
 import { ComponentEntity, TemplateEntity } from '../component/entities';
+import { CollabService } from '../gateway/collab.service';
 import { BizException } from '../../common/exceptions/biz.exception';
 import { normalizePage, resolveOrderBy } from '../../common/utils/page.util';
 import { toSemver } from '../../common/utils/crypto.util';
@@ -92,6 +93,8 @@ export class SceneService {
     private readonly templateRepo: Repository<TemplateEntity>,
     @InjectDataSource()
     private readonly dataSource: DataSource,
+    @Optional()
+    private readonly collabService?: CollabService,
   ) {}
 
   /** 分页查询场景列表 */
@@ -171,21 +174,59 @@ export class SceneService {
   }
 
   /**
-   * 该发布令牌对应场景**当前真正会加载**的 Ion 影像 assetId 集合。
+   * 该发布令牌对应场景**当前真正会加载**的 Ion 资产 assetId 集合（覆盖影像、地形、3D Tiles 图层及 3D Tiles 组件）。
    *
    * 用途是公开大屏签发 Ion 短期令牌时的白名单：那条路由是 @Public 的，
    * 不设白名单就等于“持一个发布令牌即可让服务端代签任意 Ion 资产”，
    * 把单租户的 Ion 额度和私有资产暴露给外部。
-   * 只算 `provider === 'ION'` 且未显式关掉的图层，与渲染端 `createImageryLayer` 的取舍一致。
+   * 只算显式启用的 Ion 资产，与渲染层（imagery / terrain / tileset）的取舍一致。
    */
   async listPublishedIonAssetIds(token: string): Promise<Set<number>> {
     const scene = await this.findPublishedByToken(token);
     const config = deepMerge(DEFAULT_ENGINE_CONFIG, scene.engineConfig as Record<string, any>);
-    return new Set(
-      (config.cesium?.imageryLayers ?? [])
-        .filter((layer) => layer.provider === 'ION' && layer.show !== false)
-        .map((layer) => layer.assetId ?? 1),
-    );
+    const ids = new Set<number>();
+
+    // 1. 影像图层
+    for (const layer of config.cesium?.imageryLayers ?? []) {
+      if (layer.provider === 'ION' && layer.show !== false) {
+        ids.add(layer.assetId ?? 1);
+      }
+    }
+
+    // 2. 地形
+    const terrain = config.cesium?.terrain;
+    if (
+      terrain?.enabled &&
+      (terrain.provider === 'ION' || (!terrain.url && typeof terrain.assetId === 'number'))
+    ) {
+      ids.add(terrain.assetId ?? 1);
+    }
+
+    // 3. 场景级 3D Tiles 图层
+    for (const tileset of config.cesium?.tilesets ?? []) {
+      const isIon =
+        tileset.provider === 'ION' || (!tileset.url && typeof tileset.assetId === 'number');
+      if (tileset.show !== false && isIon && typeof tileset.assetId === 'number') {
+        ids.add(tileset.assetId);
+      }
+    }
+
+    // 4. 场景组件级 TILES_3D
+    const components = await this.sceneComponentRepo.find({
+      where: { sceneId: scene.id },
+      select: ['componentConfig'],
+    });
+    for (const comp of components) {
+      const cfg = comp.componentConfig as Record<string, unknown> | undefined;
+      if (!cfg) continue;
+      const assetId = typeof cfg.assetId === 'number' ? cfg.assetId : undefined;
+      const isIon = cfg.provider === 'ION' || (!cfg.url && assetId !== undefined);
+      if (isIon && assetId !== undefined) {
+        ids.add(assetId);
+      }
+    }
+
+    return ids;
   }
 
   /** 按发布令牌查找已发布场景；不存在或未发布时抛业务异常 */
@@ -557,6 +598,9 @@ export class SceneService {
         );
       }
     });
+
+    // 版本回滚后清空协同持久化快照与内存文档，避免旧协同增量覆盖回滚结果
+    await this.collabService?.resetRoom(tenantId, id);
 
     this.logger.log(`场景回滚成功 id=${id} → v${versionNo}`);
     return this.detail(tenantId, id);

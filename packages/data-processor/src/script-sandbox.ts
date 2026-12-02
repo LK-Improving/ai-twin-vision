@@ -14,6 +14,11 @@ import SandboxWorker from './sandbox.worker?worker';
 import { formatGuardIssues, scanScript } from './guard';
 import { dispatchCapability, jsonSafe, type CapabilityHost } from './capabilities';
 import {
+  buildSandboxWorkerSource,
+  canCreateIsolatedWorker,
+  createIsolatedWorker,
+} from './isolated-worker';
+import {
   SANDBOX_TIMEOUT,
   type CapabilityCallRequest,
   type SandboxExecuteResponse,
@@ -69,7 +74,20 @@ export class ScriptSandbox {
   private hosts = new Map<number, CapabilityHost>();
 
   constructor(options: SandboxOptions = {}) {
-    this.workerFactory = options.workerFactory ?? (() => new SandboxWorker());
+    if (options.workerFactory) {
+      this.workerFactory = options.workerFactory;
+      return;
+    }
+    let cachedSource: string | null = null;
+    this.workerFactory = () => {
+      // 浏览器主路径：sandbox="allow-scripts" iframe + 严格 CSP（connect-src 'none'）+ data: Worker
+      if (canCreateIsolatedWorker()) {
+        if (!cachedSource) cachedSource = buildSandboxWorkerSource();
+        return createIsolatedWorker(cachedSource);
+      }
+      // 无 DOM 环境回退（如嵌套 Worker）：仍具备静态守卫 + 运行时自剥离 + 严格模式 + 原型冻结
+      return new SandboxWorker();
+    };
   }
 
   /** 数据转换脚本：入参 data，返回值即最终数据 */

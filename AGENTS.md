@@ -20,6 +20,7 @@
 - 修改 Cesium/Three.js 双引擎、坐标转换、拾取、LOD 或 WebGL 资源释放：读取 `.agents/rules/rendering-engine.mdc`。
 - 修改 REST、Swagger、JWT、上传、Socket.IO 或统一响应：读取 `.agents/rules/api-contract.mdc`。
 - 涉及需求、接口、UI、前后端与验收交接：读取 `.agents/rules/artifact-handoff.mdc`。
+- 查看或推进后续开发计划、阶段任务与验收项：读取 `.agents/docs/TASKS.md`。
 - PRD/需求触发条件：使用 `.agents/skills/prd-to-design/SKILL.md`。
 - 接口文档触发条件：使用 `.agents/skills/api-docs-to-contract/SKILL.md`。
 - UI/原型触发条件：使用 `.agents/skills/prototype-to-ui/SKILL.md`。

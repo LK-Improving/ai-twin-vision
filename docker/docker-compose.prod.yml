@@ -1,0 +1,155 @@
+##############################################
+# 单实例生产环境编排：PostgreSQL(TimescaleDB) + Redis + widget-server + frontend(Nginx)
+#
+# 用法：
+#   cp .env.prod.example .env.prod   # 修改密码与 JWT 密钥（绝不提交 .env.prod）
+#   docker compose -f docker/docker-compose.prod.yml --env-file .env.prod up -d --build
+#
+# 存储边界声明：
+#   当前版本仅实现本地持久卷存储（STORAGE_DRIVER=local，挂载 dt_prod_uploads → /app/uploads）；
+#   本编排刻意不包含 MinIO，避免误以为 S3/MinIO 存储已生效。
+#   多实例水平扩容需另行实现跨实例 Socket.IO Redis Adapter、共享存储及 MQTT 单点消费锁。
+##############################################
+name: digital-twin-prod
+
+services:
+  postgres:
+    image: timescale/timescaledb:2.14.2-pg15
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env.prod 设置 POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-digital_twin}
+      TZ: Asia/Shanghai
+      POSTGRES_INITDB_ARGS: '--encoding=UTF8 --lc-collate=C --lc-ctype=C'
+    volumes:
+      - dt_prod_postgres:/var/lib/postgresql/data
+      # 首次空库自动引导建表；后续结构升级由 widget-server 的 TypeORM 迁移接管
+      - ../apps/backend/widget-server/src/database/sql/01_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=timescaledb
+      - -c
+      - log_min_duration_statement=1000
+      - -c
+      - max_connections=200
+    healthcheck:
+      test:
+        ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-digital_twin}']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7.2-alpine
+    restart: unless-stopped
+    volumes:
+      - dt_prod_redis:/data
+    command:
+      - sh
+      - -c
+      - >
+        if [ -n "$$REDIS_PASSWORD" ]; then
+          exec redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru --requirepass "$$REDIS_PASSWORD";
+        else
+          exec redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru;
+        fi
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >
+          if [ -n "$$REDIS_PASSWORD" ]; then
+            redis-cli -a "$$REDIS_PASSWORD" ping | grep -q PONG;
+          else
+            redis-cli ping | grep -q PONG;
+          fi
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  widget-server:
+    build:
+      context: ..
+      dockerfile: docker/backend.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      API_PORT: 3000
+      API_PREFIX: ${API_PREFIX:-api}
+      API_VERSION: ${API_VERSION:-v1}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
+      ENABLE_SWAGGER: ${ENABLE_SWAGGER:-false}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env.prod 设置 POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-digital_twin}
+      DB_SYNCHRONIZE: 'false'
+      DB_MIGRATIONS_RUN: ${DB_MIGRATIONS_RUN:-true}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_DB: ${REDIS_DB:-0}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?请在 .env.prod 设置 JWT_ACCESS_SECRET}
+      JWT_ACCESS_EXPIRES_IN: ${JWT_ACCESS_EXPIRES_IN:-15m}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?请在 .env.prod 设置 JWT_REFRESH_SECRET}
+      JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-7d}
+      SCREEN_TICKET_TTL_SEC: ${SCREEN_TICKET_TTL_SEC:-7200}
+      STORAGE_DRIVER: local
+      LOCAL_STORAGE_DIR: /app/uploads
+      UPLOAD_URL_PREFIX: /static
+      UPLOAD_MAX_SIZE: ${UPLOAD_MAX_SIZE:-524288000}
+      MQTT_INGEST_ENABLED: ${MQTT_INGEST_ENABLED:-false}
+      MQTT_INGEST_BROKER_URL: ${MQTT_INGEST_BROKER_URL:-mqtt://mosquitto:1883}
+      CESIUM_ION_TOKEN: ${CESIUM_ION_TOKEN:-}
+    volumes:
+      - dt_prod_uploads:/app/uploads
+      - dt_prod_logs:/app/logs
+    healthcheck:
+      test: ['CMD-SHELL', 'curl -fsS http://127.0.0.1:3000/api/v1/health || exit 1']
+      interval: 15s
+      timeout: 5s
+      start_period: 25s
+      retries: 5
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: docker/frontend.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      widget-server:
+        condition: service_healthy
+    ports:
+      - '${HTTP_PORT:-8080}:80'
+      - '${HTTPS_PORT:-8443}:443'
+    volumes:
+      - '${NGINX_CONF_FILE:-./nginx/nginx.conf}:/etc/nginx/conf.d/default.conf:ro'
+      - '${TLS_CERTS_DIR:-./nginx/certs}:/etc/nginx/certs:ro'
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1/healthz >/dev/null || exit 1']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    profiles:
+      - iot
+
+volumes:
+  dt_prod_postgres:
+  dt_prod_redis:
+  dt_prod_uploads:
+  dt_prod_logs:

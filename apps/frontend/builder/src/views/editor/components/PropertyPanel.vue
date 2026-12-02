@@ -228,6 +228,18 @@ const fitOptions = [
   { label: '自适应宽度', value: 'WIDTH' },
 ];
 
+const imageryProviderOptions = [
+  { label: 'XYZ', value: 'XYZ' },
+  { label: 'TMS', value: 'TMS' },
+  { label: 'WMTS', value: 'WMTS' },
+  { label: 'Ion', value: 'ION' },
+];
+
+const sourceProviderOptions = [
+  { label: 'URL', value: 'URL' },
+  { label: 'Ion', value: 'ION' },
+];
+
 // -------------------------------------------------------------- 影像/瓦片增删
 function addImagery(): void {
   engineConfig.value.cesium.imageryLayers.push({
@@ -314,13 +326,35 @@ function onPropChange(value: Record<string, unknown>): void {
             <h4>Cesium 底图影像</h4>
             <div v-for="layer in engineConfig.cesium.imageryLayers" :key="layer.id" class="cfg-row">
               <BaseSwitch v-model="layer.show" size="sm" @update:model-value="touch" />
+              <BaseSelect
+                v-model="layer.provider"
+                :options="imageryProviderOptions"
+                size="sm"
+                @update:model-value="touch"
+              />
               <BaseInput
                 v-model:model-value="layer.name"
                 size="sm"
                 class="flex1"
                 @update:model-value="touch"
               />
+              <BaseNumberInput
+                v-if="layer.provider === 'ION'"
+                :model-value="layer.assetId ?? 1"
+                :min="1"
+                :step="1"
+                size="sm"
+                class="flex1"
+                placeholder="Ion ID"
+                @update:model-value="
+                  (v: number) => {
+                    layer.assetId = v;
+                    touch();
+                  }
+                "
+              />
               <BaseInput
+                v-else
                 v-model:model-value="layer.url"
                 size="sm"
                 placeholder="XYZ 瓦片地址"
@@ -344,6 +378,42 @@ function onPropChange(value: Record<string, unknown>): void {
               />
             </div>
             <div class="cfg-row">
+              <span>地形来源</span>
+              <BaseSelect
+                :model-value="engineConfig.cesium.terrain.provider ?? 'URL'"
+                :options="sourceProviderOptions"
+                size="sm"
+                class="flex2"
+                @update:model-value="
+                  (v: string | number | null) => {
+                    if (v !== 'URL' && v !== 'ION') return;
+                    engineConfig.cesium.terrain.provider = v;
+                    if (v === 'ION' && !engineConfig.cesium.terrain.assetId) {
+                      engineConfig.cesium.terrain.assetId = 1;
+                    }
+                    touch();
+                  }
+                "
+              />
+            </div>
+            <div v-if="engineConfig.cesium.terrain.provider === 'ION'" class="cfg-row">
+              <span>Ion 资产 ID</span>
+              <BaseNumberInput
+                :model-value="engineConfig.cesium.terrain.assetId ?? 1"
+                :min="1"
+                :step="1"
+                size="sm"
+                class="flex2"
+                placeholder="默认 1（World Terrain）"
+                @update:model-value="
+                  (v: number) => {
+                    engineConfig.cesium.terrain.assetId = v;
+                    touch();
+                  }
+                "
+              />
+            </div>
+            <div v-else class="cfg-row">
               <span>地形服务地址</span>
               <BaseInput
                 v-model:model-value="engineConfig.cesium.terrain.url"
@@ -359,13 +429,41 @@ function onPropChange(value: Record<string, unknown>): void {
             <h4>3D Tiles / 倾斜摄影</h4>
             <div v-for="t in engineConfig.cesium.tilesets" :key="t.id" class="cfg-row">
               <BaseSwitch v-model="t.show" size="sm" @update:model-value="touch" />
+              <BaseSelect
+                :model-value="t.provider ?? 'URL'"
+                :options="sourceProviderOptions"
+                size="sm"
+                @update:model-value="
+                  (v: string | number | null) => {
+                    if (v !== 'URL' && v !== 'ION') return;
+                    t.provider = v;
+                    touch();
+                  }
+                "
+              />
               <BaseInput
                 v-model:model-value="t.name"
                 size="sm"
                 class="flex1"
                 @update:model-value="touch"
               />
+              <BaseNumberInput
+                v-if="t.provider === 'ION'"
+                :model-value="t.assetId ?? 96188"
+                :min="1"
+                :step="1"
+                size="sm"
+                class="flex1"
+                placeholder="Ion ID"
+                @update:model-value="
+                  (v: number) => {
+                    t.assetId = v;
+                    touch();
+                  }
+                "
+              />
               <BaseInput
+                v-else
                 v-model:model-value="t.url"
                 size="sm"
                 class="flex2"

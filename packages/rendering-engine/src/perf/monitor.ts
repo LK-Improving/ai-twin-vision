@@ -78,21 +78,26 @@ export class PerformanceMonitor {
     }
   }
 
-  /** 读取当前内存占用（MB） */
-  get memoryMb(): number {
-    const perf = performance as unknown as { memory?: { usedJSHeapSize: number } };
-    if (perf.memory && perf.memory.usedJSHeapSize) {
-      return perf.memory.usedJSHeapSize / (1024 * 1024);
+  /** 读取当前 JS 堆内存占用（MB）；浏览器不提供可靠内存指标时返回 null，严禁返回 0 */
+  get memoryMb(): number | null {
+    if (typeof performance === 'undefined' || !('memory' in performance)) {
+      return null;
     }
-    return 0;
+    const perf = performance as unknown as { memory?: { usedJSHeapSize?: number } };
+    const used = perf.memory?.usedJSHeapSize;
+    if (typeof used === 'number' && Number.isFinite(used) && used > 0) {
+      return used / (1024 * 1024);
+    }
+    return null;
   }
 
   /** 聚合当前一帧性能快照 */
   getStats(): PerfStats {
     const info = this.renderer?.info.render;
+    const mem = this.memoryMb;
     return {
       fps: Math.round(this.fps * 10) / 10,
-      memoryMb: Math.round(this.memoryMb * 10) / 10,
+      memoryMb: mem === null ? null : Math.round(mem * 10) / 10,
       drawCalls: info?.calls ?? 0,
       triangles: info?.triangles ?? 0,
       entityCount: this.entityCount(),

@@ -21,6 +21,7 @@ import { ModelLoader } from '../three/model-loader';
 import { LodController } from '../three/lod-controller';
 import { EffectFactory } from '../three/effects';
 import { CoordinateTransform, toCesiumCartesian } from '../fusion/coordinate';
+import { buildFlyToViewForPoi, resolvePoiCartographic } from '../ol/poi-projection';
 import { CameraSync } from '../fusion/camera-sync';
 import { Picker } from '../interaction/picker';
 import { RoamController } from '../interaction/roam';
@@ -39,6 +40,8 @@ export interface TwinViewerOptions {
    * 不传则 ION 图层回退到 ionToken / 全局默认令牌（仅适合无后端的开发场景）。
    */
   resolveIonEndpoint?: IonEndpointResolver;
+  /** 初始化期与运行期的引擎/资产错误回调（避免 init 阶段 emit 时外部尚未 on('error') 漏接） */
+  onError?: (detail: unknown) => void;
   /** 只读预览模式：禁用编辑态辅助（目前影响拾取外的后续扩展） */
   readonly?: boolean;
 }
@@ -52,6 +55,7 @@ export type TwinEventName =
   | 'camera-change'
   | 'entity-added'
   | 'entity-removed'
+  | 'poi-updated'
   | 'stats'
   | 'degrade'
   | 'error';
@@ -115,6 +119,11 @@ export class TwinViewer {
   /** 绑定到三维模型的 POI 数量（>0 时才在渲染循环里同步位置） */
   private attachedPoiCount = 0;
   private poiAccum = 0;
+  private poiCount = 0;
+  /** 同色 POI 定位针 Canvas 缓存（避免为每个 POI 重复创建 Canvas 与上传纹理） */
+  private readonly poiPinCanvasCache = new Map<string, HTMLCanvasElement>();
+  /** 绑定 POI 父模型上次同步时的世界矩阵签名，父模型未移动时跳过同步 */
+  private readonly parentMatrixSigs = new Map<string, string>();
   private highlightedId: string | undefined;
 
   static async create(options: TwinViewerOptions): Promise<TwinViewer> {
@@ -129,6 +138,9 @@ export class TwinViewer {
     this.config = options.config;
     // 锚点优先取 threejs.anchor，否则回退到 Cesium 初始视角
     this.anchor = this.config.threejs.anchor ?? { ...this.config.cesium.initialView };
+    if (options.onError) {
+      this.bus.on('error', options.onError);
+    }
   }
 
   // ----------------------------------------------------------------- 初始化
@@ -141,6 +153,7 @@ export class TwinViewer {
           config: this.config.cesium,
           ionToken: this.options.ionToken,
           resolveIonEndpoint: this.options.resolveIonEndpoint,
+          onAssetError: (detail) => this.bus.emit('error', detail),
           cesiumBaseUrl: this.options.cesiumBaseUrl ?? '/cesium/',
         });
         await this.cesiumEngine.init();
@@ -182,6 +195,7 @@ export class TwinViewer {
           threeCamera: this.threeEngine.camera,
           cesiumViewer: this.cesiumEngine.viewer,
           readonly: this.options.readonly,
+          hasHoverListener: () => this.bus.listenerCount('hover') > 0,
           getEntityIdByObject: (obj) => this.findEntityRootId(obj),
           getComponentId: (entityId) => this.entityManager.get(entityId)?.instance.componentId,
           onPick: (event, result) => this.bus.emit(event, result),
@@ -411,21 +425,33 @@ export class TwinViewer {
     }
     const cfg = entity.instance.componentConfig;
     const url = cfg.url as string | undefined;
-    if (!url) {
-      console.warn(`[rendering-engine] TILES_3D ${entity.id} 缺少 url`);
+    const assetId = typeof cfg.assetId === 'number' ? cfg.assetId : undefined;
+    const provider = cfg.provider as 'URL' | 'ION' | undefined;
+    if (!url && assetId === undefined) {
+      console.warn(`[rendering-engine] TILES_3D ${entity.id} 缺少 url 或 assetId`);
       return;
     }
-    const tileset = await createTileset({
-      id: entity.id,
-      name: entity.instance.name ?? entity.id,
-      url,
-      show: true,
-      maximumScreenSpaceError: cfg.maximumScreenSpaceError as number | undefined,
-      heightOffset: cfg.heightOffset as number | undefined,
-      colorBlendMode: cfg.colorBlendMode as 'HIGHLIGHT' | 'REPLACE' | 'MIX' | undefined,
-      style: cfg.style as Record<string, unknown> | undefined,
-    });
+    const tileset = await createTileset(
+      {
+        id: entity.id,
+        name: entity.instance.name ?? entity.id,
+        provider,
+        url,
+        assetId,
+        show: true,
+        maximumScreenSpaceError: cfg.maximumScreenSpaceError as number | undefined,
+        heightOffset: cfg.heightOffset as number | undefined,
+        colorBlendMode: cfg.colorBlendMode as 'HIGHLIGHT' | 'REPLACE' | 'MIX' | undefined,
+        style: cfg.style as Record<string, unknown> | undefined,
+      },
+      this.options.resolveIonEndpoint,
+      (detail) => this.bus.emit('error', detail),
+    );
     if (tileset) {
+      if (this.cesiumEngine.viewer.isDestroyed()) {
+        if (!tileset.isDestroyed()) tileset.destroy();
+        return;
+      }
       this.cesiumEngine.viewer.scene.primitives.add(tileset);
       entity.cesiumRef = tileset;
       entity.engine = 'CESIUM';
@@ -453,25 +479,35 @@ export class TwinViewer {
         attached.height,
       );
       this.attachedPoiCount += 1;
-    } else if (entity.instance.position.cartographic) {
-      const c = entity.instance.position.cartographic;
-      position = Cesium.Cartesian3.fromDegrees(c.longitude, c.latitude, c.height);
     } else {
-      const lng = (cfg.longitude as number) ?? 0;
-      const lat = (cfg.latitude as number) ?? 0;
-      const h = (cfg.height as number) ?? 0;
-      position = Cesium.Cartesian3.fromDegrees(lng, lat, h);
+      const resolved = resolvePoiCartographic(entity.instance, this.anchor);
+      if (resolved) {
+        entity.instance.position.cartographic = resolved;
+        position = Cesium.Cartesian3.fromDegrees(
+          resolved.longitude,
+          resolved.latitude,
+          resolved.height,
+        );
+      } else {
+        position = Cesium.Cartesian3.fromDegrees(0, 0, 0);
+      }
     }
 
     const label = (cfg.label as string) ?? entity.instance.name ?? '';
     const colorCss = (cfg.color as string) ?? '#00eaff';
-    // 程序化生成发光定位针（针尖精确对齐到坐标点），不再依赖场景里粗糙的 SVG
-    const pinCanvas = this.makePoiPinCanvas(colorCss);
+    // 同色定位针复用缓存 Canvas，避免高密度 POI 重复创建与上传纹理
+    const pinCanvas = this.getPoiPinCanvas(colorCss);
     const w = Math.max(Number(cfg.width ?? 34), 30);
     const h = Math.round((w * 96) / 72); // 保持 72x96 画布比例
     const baseColor = Cesium.Color.fromCssColorString(colorCss);
+    this.poiCount += 1;
+    // POI 密度较低（<=24）时保留动态脉冲环且复用 Color 对象减少 GC；
+    // 高密度场景（>24）自动降级为静态锚点，避免 Cesium 每帧重建大量动态 CallbackProperty 批次。
+    const useAnimatedPulse = this.poiCount <= 24;
     const PERIOD = 2000;
     const phase = () => (performance.now() % PERIOD) / PERIOD;
+    const fillScratch = baseColor.clone();
+    const outlineScratch = baseColor.clone();
 
     const cesiumEntity = viewer.entities.add({
       position,
@@ -508,21 +544,45 @@ export class TwinViewer {
               : undefined,
           }
         : undefined,
-      // 脉冲环：以锚点为圆心向外扩散并淡出，与标注共用 position，自动跟随模型
-      point: {
-        pixelSize: new Cesium.CallbackProperty(() => 8 + phase() * 40, false),
-        color: new Cesium.CallbackProperty(() => baseColor.withAlpha((1 - phase()) * 0.5), false),
-        outlineColor: new Cesium.CallbackProperty(
-          () => baseColor.withAlpha((1 - phase()) * 0.9),
-          false,
-        ),
-        outlineWidth: new Cesium.CallbackProperty(() => phase() * 5, false),
-        disableDepthTestDistance: Number.POSITIVE_INFINITY,
-      },
+      // 脉冲环：低密度动态扩散，高密度降级为轻量静态锚点
+      point: useAnimatedPulse
+        ? {
+            pixelSize: new Cesium.CallbackProperty(() => 8 + phase() * 40, false),
+            color: new Cesium.CallbackProperty(() => {
+              fillScratch.alpha = (1 - phase()) * 0.5;
+              return fillScratch;
+            }, false),
+            outlineColor: new Cesium.CallbackProperty(() => {
+              outlineScratch.alpha = (1 - phase()) * 0.9;
+              return outlineScratch;
+            }, false),
+            outlineWidth: new Cesium.CallbackProperty(() => phase() * 5, false),
+            disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          }
+        : {
+            pixelSize: 10,
+            color: baseColor.withAlpha(0.45),
+            outlineColor: baseColor.withAlpha(0.85),
+            outlineWidth: 2,
+            disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          },
     });
     entity.cesiumRef = cesiumEntity;
     entity.engine = 'CESIUM';
+    if (attached) {
+      this.bus.emit('poi-updated', { id: entity.id, cartographic: attached });
+    }
     return Promise.resolve();
+  }
+
+  /** 按颜色复用定位针 Canvas */
+  private getPoiPinCanvas(colorCss: string): HTMLCanvasElement {
+    const key = colorCss || '#00eaff';
+    const cached = this.poiPinCanvasCache.get(key);
+    if (cached) return cached;
+    const canvas = this.makePoiPinCanvas(key);
+    this.poiPinCanvasCache.set(key, canvas);
+    return canvas;
   }
 
   /**
@@ -625,14 +685,34 @@ export class TwinViewer {
     return CoordinateTransform.localToWgs84(world, this.anchor);
   }
 
-  /** 同步绑定型 POI 的位置；不传 parentId 时同步全部 */
+  /** 同步绑定型 POI 的位置；不传 parentId 时仅同步父模型变换发生变化的 POI */
   private syncAttachedPois(parentId?: string): void {
     if (!this.cesiumEngine?.viewer) return;
+    const dirtyParents = new Set<string>();
+    const checkedParents = new Set<string>();
+
+    let moved = false;
     for (const poi of this.entityManager.list()) {
       if ((poi.instance.componentType ?? '') !== ComponentType.POI) continue;
       const attached = this.attachedPoiConfig(poi);
       if (!attached) continue;
       if (parentId && attached.parentId !== parentId) continue;
+
+      if (!checkedParents.has(attached.parentId)) {
+        checkedParents.add(attached.parentId);
+        const parent = this.entityManager.get(attached.parentId);
+        const obj = parent?.threeObject;
+        if (!obj) continue;
+        obj.updateMatrixWorld(false);
+        const e = obj.matrixWorld.elements;
+        const sig = `${e[0]},${e[4]},${e[5]},${e[8]},${e[10]},${e[12]},${e[13]},${e[14]}`;
+        if (parentId || this.parentMatrixSigs.get(attached.parentId) !== sig) {
+          this.parentMatrixSigs.set(attached.parentId, sig);
+          dirtyParents.add(attached.parentId);
+        }
+      }
+      if (!dirtyParents.has(attached.parentId)) continue;
+
       const carto = this.resolveAttachedPoi(poi);
       if (!carto) continue;
       poi.instance.position.cartographic = carto;
@@ -642,6 +722,10 @@ export class TwinViewer {
           Cesium.Cartesian3.fromDegrees(carto.longitude, carto.latitude, carto.height),
         );
       }
+      moved = true;
+    }
+    if (moved) {
+      this.bus.emit('poi-updated', { parentId });
     }
   }
 
@@ -821,12 +905,13 @@ export class TwinViewer {
   removeEntity(id: string): void {
     const entity = this.entityManager.remove(id);
     if (!entity) return;
-    if (
-      (entity.instance.componentType ?? '') === ComponentType.POI &&
-      this.attachedPoiConfig(entity)
-    ) {
-      this.attachedPoiCount = Math.max(0, this.attachedPoiCount - 1);
+    if ((entity.instance.componentType ?? '') === ComponentType.POI) {
+      this.poiCount = Math.max(0, this.poiCount - 1);
+      if (this.attachedPoiConfig(entity)) {
+        this.attachedPoiCount = Math.max(0, this.attachedPoiCount - 1);
+      }
     }
+    this.parentMatrixSigs.delete(id);
     if (this.highlightedId === id) this.clearHighlight();
     if (entity.threeObject && this.threeEngine) {
       this.threeEngine.scene.remove(entity.threeObject);
@@ -880,6 +965,82 @@ export class TwinViewer {
     }
   }
 
+  /**
+   * 面向二维总览 / POI 列表的精准定位入口：
+   * 优先解析已注册实体的最新地理坐标（含绑定到三维模型后的跟随位置），
+   * 通过 Cesium flyToBoundingSphere 以目标点为注视中心飞入（避免俯角导致目标落出视口底部）；
+   * 若实体尚未在三维层注册则回退到传入的 fallback 坐标。
+   */
+  focusPoi(
+    id: string,
+    fallback?: Cartographic,
+    duration = 1.2,
+    options?: { highlight?: boolean; range?: number },
+  ): boolean {
+    const viewer = this.cesiumEngine?.viewer;
+    if (!viewer) return false;
+    const shouldHighlight = options?.highlight !== false;
+    const range = options?.range ?? 450;
+
+    const flyToTarget = (carto: Cartographic): void => {
+      if (typeof viewer.camera?.flyToBoundingSphere === 'function') {
+        const targetPos = Cesium.Cartesian3.fromDegrees(
+          carto.longitude,
+          carto.latitude,
+          carto.height,
+        );
+        viewer.camera.flyToBoundingSphere(new Cesium.BoundingSphere(targetPos, 50), {
+          offset: new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-45), range),
+          duration,
+        });
+      } else {
+        this.flyTo(buildFlyToViewForPoi(carto, range), duration);
+      }
+    };
+
+    const entity = this.entityManager.get(id);
+    if (entity) {
+      const attached = this.resolveAttachedPoi(entity);
+      const carto =
+        attached ??
+        resolvePoiCartographic(entity.instance, this.anchor) ??
+        (entity.threeObject
+          ? CoordinateTransform.localToWgs84(entity.threeObject.position, this.anchor)
+          : null) ??
+        fallback;
+      if (carto) {
+        flyToTarget(carto);
+        if (shouldHighlight) this.highlight(id, '#00eaff');
+        return true;
+      }
+      this.flyToEntity(id, duration);
+      if (shouldHighlight) this.highlight(id, '#00eaff');
+      return true;
+    }
+    if (fallback) {
+      flyToTarget(fallback);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * 获取所有已注册 POI 的最新解算地理坐标（含绑定/自动吸附到三维模型后的实时坐标），
+   * 供 OpenLayers 二维总览保持与三维场景严格同源。
+   */
+  getResolvedPoiPositions(): Map<string, Cartographic> {
+    const out = new Map<string, Cartographic>();
+    for (const entity of this.entityManager.list()) {
+      if ((entity.instance.componentType ?? '') !== ComponentType.POI) continue;
+      const carto =
+        this.resolveAttachedPoi(entity) ?? resolvePoiCartographic(entity.instance, this.anchor);
+      if (carto) {
+        out.set(entity.id, { ...carto });
+      }
+    }
+    return out;
+  }
+
   getCameraView(): CameraView {
     return (
       this.cesiumEngine?.getCameraView() ?? {
@@ -931,15 +1092,17 @@ export class TwinViewer {
     const restores: Array<() => void> = [];
     if (entity.billboard) {
       const prev = entity.billboard.color?.getValue(this.placeholderClock());
+      const restoreColor = prev ? prev.clone() : Cesium.Color.WHITE.clone();
       restores.push(() => {
-        if (prev) entity.billboard!.color = asProperty(prev);
+        entity.billboard!.color = asProperty(restoreColor);
       });
       entity.billboard.color = asProperty(css);
     }
     if (entity.label) {
       const prev = entity.label.fillColor?.getValue(this.placeholderClock());
+      const restoreColor = prev ? prev.clone() : Cesium.Color.WHITE.clone();
       restores.push(() => {
-        if (prev) entity.label!.fillColor = asProperty(prev);
+        entity.label!.fillColor = asProperty(restoreColor);
       });
       entity.label.fillColor = asProperty(css);
     }
@@ -987,7 +1150,7 @@ export class TwinViewer {
   private handleDegrade(reason: string): void {
     const result = this.lodController?.considerDegrade(
       this.monitor?.fps ?? 0,
-      this.monitor?.memoryMb ?? 0,
+      this.monitor?.memoryMb ?? null,
     );
     if (result?.changed) {
       this.bus.emit('degrade', { reason, level: `LEVEL_${result.level}`, detail: 'LOW' });
@@ -998,7 +1161,7 @@ export class TwinViewer {
     return (
       this.monitor?.getStats() ?? {
         fps: 0,
-        memoryMb: 0,
+        memoryMb: null,
         drawCalls: 0,
         triangles: 0,
         entityCount: this.entityManager.size,
@@ -1061,9 +1224,18 @@ export class TwinViewer {
 
   destroy(): void {
     this.running = false;
-    if (this.rafId) cancelAnimationFrame(this.rafId);
+    if (this.rafId) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
     this.picker?.detach();
     this.roam?.stop();
+    this.clearEntities();
+    this.cesiumRestoreFns.clear();
+    this.poiPinCanvasCache.clear();
+    this.parentMatrixSigs.clear();
+    this.poiCount = 0;
+    this.attachedPoiCount = 0;
     this.modelLoader?.dispose();
     this.threeEngine?.destroy();
     this.cesiumEngine?.destroy();

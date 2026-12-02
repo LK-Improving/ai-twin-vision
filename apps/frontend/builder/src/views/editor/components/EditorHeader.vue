@@ -29,6 +29,10 @@ const {
   showRuler,
   globeEnabled,
   theme,
+  collabStatus,
+  collabCanEdit,
+  collabMembers,
+  collabError,
 } = storeToRefs(store);
 
 const showPublish = ref(false);
@@ -88,11 +92,33 @@ function onPreview(): void {
   if (store.sceneId) router.push(`/preview/${store.sceneId}`);
 }
 
-/** 协同成员占位（真实接入协同服务后由后端推送） */
-const collabMembers = [
-  { id: 'u1', name: '张工', color: '#00eaff' },
-  { id: 'u2', name: '李工', color: '#ffcc00' },
-];
+/** 协同连接状态展示文案与样式 */
+const collabBadge = computed(() => {
+  if (collabStatus.value === 'connected') {
+    return collabCanEdit.value
+      ? {
+          label: `协同中 (${collabMembers.value.length})`,
+          cls: 'collab-on',
+          title: 'Yjs 多人协同已连接',
+        }
+      : { label: '协同只读', cls: 'collab-ro', title: '当前账号仅有查看权限，无法编辑节点属性' };
+  }
+  if (collabStatus.value === 'reconnecting' || collabStatus.value === 'connecting') {
+    return {
+      label: '协同重连中',
+      cls: 'collab-wait',
+      title: '正在连接多人协同通道，离线修改将在重连后自动合并',
+    };
+  }
+  if (collabStatus.value === 'error') {
+    return {
+      label: '协同不可用',
+      cls: 'collab-err',
+      title: collabError.value?.message ?? '协同通道错误',
+    };
+  }
+  return null;
+});
 </script>
 
 <template>
@@ -156,15 +182,23 @@ const collabMembers = [
     </div>
 
     <div class="header-right">
-      <div class="collab">
+      <div v-if="collabBadge || collabMembers.length > 0" class="collab">
+        <span
+          v-if="collabBadge"
+          class="collab-status"
+          :class="collabBadge.cls"
+          :title="collabBadge.title"
+        >
+          {{ collabBadge.label }}
+        </span>
         <span
           v-for="m in collabMembers"
-          :key="m.id"
+          :key="m.clientId"
           class="avatar"
           :style="{ background: m.color }"
-          :title="m.name"
+          :title="`${m.username}${m.canEdit ? '' : '（只读）'}${m.selectedNodeId ? ' · 正在编辑 ' + m.selectedNodeId : ''}`"
         >
-          {{ m.name[0] }}
+          {{ (m.username || '?')[0] }}
         </span>
       </div>
       <BaseButton type="ghost" size="sm" icon="history" @click="showHistory = true">
@@ -263,6 +297,31 @@ const collabMembers = [
 .collab {
   display: flex;
   align-items: center;
+  gap: 6px;
+}
+.collab-status {
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.collab-on {
+  background: #e6fcf5;
+  color: #0ca678;
+}
+.collab-ro {
+  background: #fff4e6;
+  color: #d97706;
+}
+.collab-wait {
+  background: #e7f5ff;
+  color: #1971c2;
+}
+.collab-err {
+  background: #fff5f5;
+  color: #e03131;
 }
 .avatar {
   width: 26px;

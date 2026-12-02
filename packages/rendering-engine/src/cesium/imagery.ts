@@ -22,9 +22,20 @@ function deriveSubdomains(url: string): string {
 
 /**
  * 取该资产的短期 endpoint（由平台后端用服务端保管的长期令牌签发）。
- * 返回空表示「拿不到」，这时才回退到 ionToken / Cesium.Ion.defaultAccessToken。
+ * 返回空表示「拿不到」，渲染层将跳过该资产并通过 onAssetError 上报。
  */
 export type IonEndpointResolver = (assetId: number) => Promise<IonAssetEndpointResult | undefined>;
+
+/** 三维资产加载/授权失败回调，由 TwinViewer 转发至 error 事件供 UI 提示 */
+export interface AssetLoadError {
+  assetType: 'IMAGERY' | 'TERRAIN' | '3DTILES';
+  name: string;
+  assetId?: number;
+  message: string;
+  error?: unknown;
+}
+
+export type AssetErrorCallback = (detail: AssetLoadError) => void;
 
 /**
  * 按 ion endpoint 的实际形状选 provider。
@@ -74,6 +85,7 @@ async function createIonImageryProvider(
 export async function createImageryLayer(
   config: ImageryLayerConfig,
   resolveIonEndpoint?: IonEndpointResolver,
+  onError?: AssetErrorCallback,
 ): Promise<Cesium.ImageryLayer | undefined> {
   if (!config.show) return undefined;
   if (!config.url && config.provider !== 'ION') {
@@ -130,29 +142,58 @@ export async function createImageryLayer(
         // 二是 Cesium.Ion.defaultAccessToken 本身带一个非空默认值，
         // 拿它取资产几乎总是上游 401，报错难读——现在换成缺 endpoint 就干净地跳过并告警。
         let endpoint: IonAssetEndpointResult | undefined;
+        let resolveErr: unknown;
         try {
           endpoint = await resolveIonEndpoint?.(assetId);
         } catch (err) {
+          resolveErr = err;
           console.warn(
             `[rendering-engine] ION 影像「${config.name}」换取 endpoint 失败，已跳过该图层:`,
             err,
           );
         }
         if (!endpoint) {
-          console.warn(
-            `[rendering-engine] ION 影像「${config.name}」未拿到后端签发的 endpoint（服务端未配 CESIUM_ION_TOKEN 或无权访问该资产），已跳过`,
-          );
+          const reason =
+            resolveErr instanceof Error && resolveErr.message
+              ? resolveErr.message
+              : '未拿到后端签发的 Ion endpoint（服务端未配置令牌、令牌已过期或无权访问该资产）';
+          console.warn(`[rendering-engine] ION 影像「${config.name}」${reason}，已跳过`);
+          onError?.({
+            assetType: 'IMAGERY',
+            name: config.name,
+            assetId,
+            message: `Ion 影像「${config.name}」加载失败：${reason}`,
+            error: resolveErr,
+          });
           return undefined;
         }
         const provider = await createIonImageryProvider(endpoint, config.name);
-        if (!provider) return undefined;
-        return new Cesium.ImageryLayer(provider, { alpha: config.alpha ?? 1 });
+        if (!provider) {
+          onError?.({
+            assetType: 'IMAGERY',
+            name: config.name,
+            assetId,
+            message: `Ion 影像「${config.name}」不支持当前 endpoint 类型（${endpoint.type}）`,
+          });
+          return undefined;
+        }
+        return new Cesium.ImageryLayer(provider, {
+          alpha: config.alpha ?? 1,
+          brightness: config.brightness ?? 1,
+        });
       }
       default:
         return undefined;
     }
   } catch (err) {
     console.error(`[rendering-engine] 影像图层「${config.name}」创建失败:`, err);
+    onError?.({
+      assetType: 'IMAGERY',
+      name: config.name,
+      assetId: config.provider === 'ION' ? (config.assetId ?? 1) : undefined,
+      message: `影像图层「${config.name}」加载失败：${err instanceof Error ? err.message : String(err)}`,
+      error: err,
+    });
     return undefined;
   }
 }

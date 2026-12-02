@@ -128,12 +128,10 @@ function onRotateMove(ev: MouseEvent): void {
   const ang = Math.atan2(ev.clientY - rotating.cy, ev.clientX - rotating.cx) * (180 / Math.PI);
   const next = rotating.startRotate + (ang - rotating.startAngle);
   const node = findNode(rotating.id);
-  if (node)
-    store.updateNode(
-      rotating.id,
-      { rect: { ...node.rect, rotate: Math.round(next) } },
-      `rotate:${rotating.id}`,
-    );
+  if (node) {
+    // 旋转拖动中仅本地预览，松手时由 onRotateUp 统一 commitDrag 同步协同，避免高频广播
+    store.moveNode(rotating.id, { rotate: Math.round(next) });
+  }
 }
 function onRotateUp(): void {
   rotating.active = false;

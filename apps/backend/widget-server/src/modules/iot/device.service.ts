@@ -91,7 +91,7 @@ export class DeviceService {
         deviceCode: dto.deviceCode,
         deviceName: dto.deviceName,
         deviceType: dto.deviceType,
-        protocol: dto.protocol,
+        protocol: dto.protocol.trim().toUpperCase(),
         connectionConfig: dto.connectionConfig,
         status: 0,
       }),

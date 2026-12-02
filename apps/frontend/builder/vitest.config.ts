@@ -1,12 +1,13 @@
 import { fileURLToPath, URL } from 'node:url';
 import { defineConfig } from 'vitest/config';
+import vue from '@vitejs/plugin-vue';
 
 /**
- * 单测专用配置：不复用 vite.config.ts，避免 vue/cesium 插件在 node 环境下
- * 参与模块转换（Cesium 资产复制等逻辑对单测无意义且显著拖慢）。
- * 别名需与 vite.config.ts 保持一致，否则被测代码里的 @/ 导入会解析失败。
+ * 单测专用配置：仅启用 vue 插件，不复用 vite-plugin-cesium，避免 Cesium 资产复制
+ * 在单测环境拖慢速度。别名需与 vite.config.ts 保持一致，否则 @/ 导入会解析失败。
  */
 export default defineConfig({
+  plugins: [vue()],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),

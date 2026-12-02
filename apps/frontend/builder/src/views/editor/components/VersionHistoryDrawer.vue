@@ -44,7 +44,10 @@ async function rollback(v: SceneVersionItem): Promise<void> {
   try {
     await http.post(`/scenes/${sceneId.value}/rollback`, { versionNo: v.versionNo });
     toast.success('已触发回滚，正在重新加载…');
+    // 回滚后后端已重置协同文档，前端同步重建协同会话以避免本地旧 Y.Doc 残留
+    store.stopCollab();
     await store.loadScene(sceneId.value);
+    void store.startCollab(sceneId.value);
   } catch {
     toast.error('回滚失败，请检查后端是否支持该接口');
   }

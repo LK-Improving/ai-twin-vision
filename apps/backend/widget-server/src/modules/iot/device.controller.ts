@@ -45,22 +45,33 @@ export class DeviceController {
   @Get()
   @ApiOperation({ summary: '获取设备列表' })
   @RequirePermissions(Permissions.DEVICE_VIEW)
-  list(
+  async list(
     @CurrentUser() user: RequestUser,
     @Query() query: DeviceQueryDto & PageQueryDto,
   ): Promise<PageResult<DeviceItem>> {
-    return this.deviceService.paginate(user.tenantId, query);
+    const result = await this.deviceService.paginate(user.tenantId, query);
+    return {
+      ...result,
+      dataList: result.dataList.map((item) => ({
+        ...item,
+        lastError: this.ingestService.getLastError(item.id),
+      })),
+    };
   }
 
   @Get(':id')
   @ApiOperation({ summary: '获取设备详情' })
   @ApiParam({ name: 'id', description: '设备 ID' })
   @RequirePermissions(Permissions.DEVICE_VIEW)
-  detail(
+  async detail(
     @CurrentUser() user: RequestUser,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
   ): Promise<DeviceItem> {
-    return this.deviceService.detail(user.tenantId, id);
+    const item = await this.deviceService.detail(user.tenantId, id);
+    return {
+      ...item,
+      lastError: this.ingestService.getLastError(item.id),
+    };
   }
 
   @Post()
@@ -70,9 +81,12 @@ export class DeviceController {
   @OperationLog({ module: '设备管理', action: '登记设备' })
   create(@CurrentUser() user: RequestUser, @Body() dto: CreateDeviceDto): Promise<DeviceItem> {
     return this.deviceService.create(user.tenantId, dto).then(async (item) => {
-      // 新登记的 MQTT 设备立即接入（协议驱动按 broker 分组重建）
-      if (item.protocol === 'MQTT') await this.ingestService.refresh();
-      return item;
+      // 新登记的 MQTT / MODBUS 设备立即接入（协议驱动按端点分组重建）
+      if (this.isManagedIngestProtocol(item.protocol)) await this.ingestService.refresh();
+      return {
+        ...item,
+        lastError: this.ingestService.getLastError(item.id),
+      };
     });
   }
 
@@ -90,8 +104,11 @@ export class DeviceController {
     },
   ): Promise<DeviceItem> {
     return this.deviceService.update(user.tenantId, id, body).then(async (item) => {
-      if (item.protocol === 'MQTT') await this.ingestService.refresh();
-      return item;
+      if (this.isManagedIngestProtocol(item.protocol)) await this.ingestService.refresh();
+      return {
+        ...item,
+        lastError: this.ingestService.getLastError(item.id),
+      };
     });
   }
 
@@ -106,8 +123,13 @@ export class DeviceController {
   ): Promise<null> {
     const detail = await this.deviceService.detail(user.tenantId, id);
     await this.deviceService.remove(user.tenantId, id);
-    if (detail.protocol === 'MQTT') await this.ingestService.refresh();
+    if (this.isManagedIngestProtocol(detail.protocol)) await this.ingestService.refresh();
     return null;
+  }
+
+  private isManagedIngestProtocol(protocol: string): boolean {
+    const upper = protocol.toUpperCase();
+    return upper === 'MQTT' || upper === 'MODBUS';
   }
 
   @Get(':id/properties')

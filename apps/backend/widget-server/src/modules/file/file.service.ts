@@ -105,22 +105,31 @@ export class FileService {
     return ext;
   }
 
-  /** 生成存储相对路径：uploads/yyyy/MM/dd/<md5><ext> */
+  /** 生成相对存储根目录的干净路径：yyyy/MM/dd/<md5><ext>（与 LOCAL_STORAGE_DIR 挂载位置解耦） */
   private buildStoragePath(md5: string, ext: string): string {
     const now = new Date();
     const yyyy = now.getFullYear();
     const mm = String(now.getMonth() + 1).padStart(2, '0');
     const dd = String(now.getDate()).padStart(2, '0');
-    // storage.localDir 配置为绝对路径，入库/拼 URL 必须用相对根目录的路径，
-    // 否则会把 D:\xxx 整段写进 storagePath，导致 /static URL 永远 404
-    const relBase = path.relative(process.cwd(), this.rootDir).replace(/\\/g, '/');
-    return `${relBase}/${yyyy}/${mm}/${dd}/${md5}${ext}`;
+    return `${yyyy}/${mm}/${dd}/${md5}${ext}`;
   }
 
-  /** 防止路径穿越：解析后必须位于根目录内 */
+  /** 兼容历史入库的 uploads/ 前缀，归一化为相对 rootDir 的路径 */
+  private normalizeRelativePath(storagePath: string): string {
+    return storagePath
+      .replace(/\\/g, '/')
+      .replace(/^\/+/, '')
+      .replace(/^uploads\//, '');
+  }
+
+  /** 防止路径穿越：解析后必须位于 rootDir 目录内 */
   private resolveSafe(relPath: string): string {
-    const abs = path.resolve(process.cwd(), relPath);
-    if (!abs.startsWith(this.rootDir)) {
+    const normalized = this.normalizeRelativePath(relPath);
+    const abs = path.resolve(this.rootDir, normalized);
+    const rootWithSep = this.rootDir.endsWith(path.sep)
+      ? this.rootDir
+      : `${this.rootDir}${path.sep}`;
+    if (abs !== this.rootDir && !abs.startsWith(rootWithSep)) {
       throw new BizException(BizCode.FILE_NOT_FOUND, '非法文件路径');
     }
     return abs;
@@ -371,7 +380,7 @@ export class FileService {
 
   private toFileItem(entity: FileEntity): FileItem {
     const prefix = process.env.UPLOAD_URL_PREFIX ?? '/static';
-    const url = `${prefix}/${entity.storagePath.replace(/^uploads\//, '')}`;
+    const url = `${prefix}/${this.normalizeRelativePath(entity.storagePath)}`;
     return {
       id: entity.id,
       fileName: entity.fileName,
@@ -392,7 +401,7 @@ export class FileService {
     // 后端 useStaticAssets 才能按 /static/<storagePath> 直接流式返回 GLB。
     // 文件未挂载时回落到 /model/:id（前端基本用不到，仅防御）。
     const url = file
-      ? `${prefix}/${file.storagePath.replace(/^uploads\//, '')}`
+      ? `${prefix}/${this.normalizeRelativePath(file.storagePath)}`
       : `${prefix}/model/${entity.id}`;
     return {
       id: entity.id,

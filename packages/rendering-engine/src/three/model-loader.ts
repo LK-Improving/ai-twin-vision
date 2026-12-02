@@ -44,6 +44,8 @@ export class ModelLoader {
   private readonly sources = new Map<string, THREE.Object3D>();
   /** url → 引用计数 */
   private readonly refCounts = new Map<string, number>();
+  /** url → 正在进行的加载 Promise（并发去重，避免同 URL 重复下载和解码） */
+  private readonly inFlight = new Map<string, Promise<THREE.Object3D>>();
   /** 已注册的 onProgress（按 url 暂存） */
   private readonly progressMap = new Map<string, (percent: number) => void>();
 
@@ -73,55 +75,69 @@ export class ModelLoader {
     return 'AUTO';
   }
 
-  /** 加载模型，返回已加入场景可用的对象（源的 clone）。 */
+  /** 加载模型，返回已加入场景可用的对象（源的 clone）。支持同 URL 并发去重。 */
   load(url: string, options: ModelLoadOptions = {}): Promise<THREE.Object3D> {
     const format = options.format ?? ModelLoader.guessFormat(url);
     if (options.onProgress) this.progressMap.set(url, options.onProgress);
 
-    return new Promise<THREE.Object3D>((resolve, reject) => {
-      const source = this.sources.get(url);
-      if (source) {
-        this.bumpRef(url);
-        resolve(source.clone(true));
-        return;
-      }
+    const cached = this.sources.get(url);
+    if (cached) {
+      this.bumpRef(url);
+      return Promise.resolve(cached.clone(true));
+    }
 
+    const pending = this.inFlight.get(url);
+    if (pending) {
+      return pending.then((source) => {
+        this.bumpRef(url);
+        return source.clone(true);
+      });
+    }
+
+    const fetchPromise = new Promise<THREE.Object3D>((resolve, reject) => {
       const onProgress = (evt: ProgressEvent) => {
         const cb = this.progressMap.get(url);
         if (cb && evt.total > 0) cb(Math.round((evt.loaded / evt.total) * 100));
       };
 
       const onLoaded = (obj: THREE.Object3D) => {
+        this.inFlight.delete(url);
         this.sources.set(url, obj);
-        this.refCounts.set(url, 0);
-        this.bumpRef(url);
+        if (!this.refCounts.has(url)) this.refCounts.set(url, 0);
         this.progressMap.delete(url);
-        resolve(obj.clone(true));
+        resolve(obj);
+      };
+
+      const onError = (e: unknown) => {
+        this.inFlight.delete(url);
+        this.progressMap.delete(url);
+        reject(e);
       };
 
       try {
         switch (format) {
           case 'FBX':
-            this.fbxLoader.load(url, onLoaded, onProgress, (e) => reject(e));
+            this.fbxLoader.load(url, onLoaded, onProgress, onError);
             break;
           case 'OBJ':
-            this.objLoader.load(url, onLoaded, onProgress, (e) => reject(e));
+            this.objLoader.load(url, onLoaded, onProgress, onError);
             break;
           case 'GLTF':
           case 'GLB':
           case 'AUTO':
           default:
-            this.gltfLoader.load(
-              url,
-              (gltf) => onLoaded(gltf.scene),
-              onProgress,
-              (e) => reject(e),
-            );
+            this.gltfLoader.load(url, (gltf) => onLoaded(gltf.scene), onProgress, onError);
             break;
         }
       } catch (err) {
-        reject(err);
+        onError(err);
       }
+    });
+
+    this.inFlight.set(url, fetchPromise);
+    return fetchPromise.then((source) => {
+      this.bumpRef(url);
+      return source.clone(true);
     });
   }
 
@@ -163,6 +179,7 @@ export class ModelLoader {
 
   /** 释放全部已加载模型资源（destroy 时调用） */
   dispose(): void {
+    this.inFlight.clear();
     for (const source of this.sources.values()) {
       disposeObject3D(source);
     }

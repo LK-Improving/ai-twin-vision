@@ -1,12 +1,12 @@
 ---
 description: "数字孪生需求、接口、UI、前后端实现与联调验收产物交接规则"
-globs: ".agents/Documents/需求分析/**,.agents/Documents/接口设计/**,.agents/Documents/UI设计/**,.agents/Documents/联调验收/**,apps/**,packages/**,docs/**"
+globs: ".agents/docs/**,apps/**,packages/**,docs/**"
 alwaysApply: false
 ---
 
 # 产物交接规则
 
-- 需求放 `.agents/Documents/需求分析/`，REST/Socket.IO/数据库契约放 `.agents/Documents/接口设计/`，编辑器/发布大屏 UI 规格放 `.agents/Documents/UI设计/`，联调报告放 `.agents/Documents/联调验收/`。
+- 需求、任务、REST/Socket.IO/数据库契约、UI 规格与联调报告统一放 `.agents/docs/`。
 - 契约确认后前后端才能并行；冲突回流到需求或契约，不由页面或 Controller 私自裁决。
 - 产物必须引用来源、版本/生成时间和受影响路径，覆盖成功、校验、鉴权、空数据、重复提交、上传失败、Socket.IO 断线和数据库影响。
 - 验收只记录实际命令、环境和结果，未运行项标记为未验证。

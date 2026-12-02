@@ -1,33 +1,44 @@
 import { Injectable, Logger, OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import type { AppConfig } from '../../config/configuration';
 import { DeviceEntity, DeviceTelemetryEntity } from './entities';
 import { RealtimeGateway } from '../gateway/realtime.gateway';
 import { MqttDriver } from './drivers/mqtt.driver';
+import { ModbusTcpDriver } from './drivers/modbus-tcp.driver';
+import { parseModbusDeviceConfig } from './drivers/modbus-tcp.protocol';
 import { AlertService } from './alert.service';
 import type { DeviceSubscription, DriverContext, ProtocolDriver } from './drivers/driver';
 
+interface ManagedDriver {
+  driver: ProtocolDriver;
+  signature: string;
+}
+
 /**
- * 设备接入服务（Sprint 1 数据底座）。
+ * 设备接入服务（Sprint 1 数据底座 + 阶段五 Modbus TCP 只读轮询）。
  *
  * 职责：
- * 1. 启动时把 protocol=MQTT 的设备按 Broker 分组，交给 MqttDriver 建立长连接；
- * 2. 报文 → 标准遥测点 → 批量落库 iot_device_telemetry；
- * 3. 遥测/上下线通过 RealtimeGateway 广播到订阅房间；
- * 4. 设备 CRUD 后调用 refresh() 重建驱动连接。
- *
- * 说明：OPC-UA / Modbus 驱动实现同一 ProtocolDriver 契约后在 startDrivers 中追加即可。
+ * 1. 启动时拉起 protocol=MQTT / MODBUS 的协议驱动；
+ * 2. 报文/寄存器读数 → 标准遥测点 → 批量落库 iot_device_telemetry；
+ * 3. 遥测/上下线（含错误信息）通过 RealtimeGateway 广播到订阅房间；
+ * 4. 触发告警规则评估；
+ * 5. 设备 CRUD 后调用 refresh() 增量重建受影响的驱动连接，停机时彻底释放。
  */
 @Injectable()
 export class DeviceIngestService implements OnApplicationBootstrap, OnApplicationShutdown {
   private readonly logger = new Logger(DeviceIngestService.name);
-  /** brokerUrl → 驱动实例 */
-  private drivers = new Map<string, ProtocolDriver>();
-  /** deviceId → 最近一次状态落库时间（限流 DB 写入） */
+  /** `${protocol}:${endpoint}` → 驱动实例与订阅签名 */
+  private drivers = new Map<string, ManagedDriver>();
+  /** deviceId → 最近一次在线状态落库时间（限流 DB 写入） */
   private lastStatusWrite = new Map<string, number>();
+  /** deviceId → 最近一次接入错误（在线恢复无错时清空为 null） */
+  private lastErrors = new Map<string, string | null>();
+  /** deviceId → 最近一次已广播/落库的状态快照（用于重复离线去重） */
+  private lastStatusSnapshot = new Map<string, { online: boolean; error: string | null }>();
   private starting: Promise<void> | null = null;
+  private refreshPending = false;
 
   constructor(
     private readonly config: ConfigService,
@@ -49,85 +60,261 @@ export class DeviceIngestService implements OnApplicationBootstrap, OnApplicatio
   }
 
   async onApplicationShutdown(): Promise<void> {
-    await Promise.all([...this.drivers.values()].map((d) => d.stop().catch(() => undefined)));
+    this.refreshPending = false;
+    await Promise.all(
+      [...this.drivers.values()].map((entry) => entry.driver.stop().catch(() => undefined)),
+    );
     this.drivers.clear();
+    this.lastStatusWrite.clear();
+    this.lastErrors.clear();
+    this.lastStatusSnapshot.clear();
   }
 
-  /** 重建全部驱动连接（设备增删改后调用） */
+  /** 查询设备最近一次接入错误（用于前端列表/详情展示错误状态） */
+  getLastError(deviceId: string): string | null {
+    return this.lastErrors.get(deviceId) ?? null;
+  }
+
+  /** 重建受影响的驱动连接（设备增删改后调用；并发调用会自动合并补刷，避免丢更新） */
   async refresh(): Promise<void> {
-    if (!this.config.get<AppConfig['realtime']>('realtime')!.mqttIngest.enabled) {
-      this.logger.log('MQTT 接入未启用（MQTT_INGEST_ENABLED=false），跳过驱动启动');
+    const realtimeCfg = this.config.get<AppConfig['realtime']>('realtime')!;
+    const mqttEnabled = realtimeCfg.mqttIngest.enabled;
+    const modbusEnabled = realtimeCfg.modbusIngest?.enabled ?? true;
+    if (!mqttEnabled && !modbusEnabled) {
+      this.logger.log('MQTT 与 Modbus 接入均未启用，跳过驱动启动');
       return;
     }
-    if (this.starting) return this.starting;
-    this.starting = this.doRefresh().finally(() => {
+    if (this.starting) {
+      this.refreshPending = true;
+      return this.starting;
+    }
+    this.starting = (async () => {
+      do {
+        this.refreshPending = false;
+        await this.doRefresh();
+      } while (this.refreshPending);
+    })().finally(() => {
       this.starting = null;
     });
     return this.starting;
   }
 
   private async doRefresh(): Promise<void> {
-    // DeleteDateColumn 软删除过滤由 TypeORM 自动生效
-    const devices = await this.deviceRepo.find({ where: { protocol: 'MQTT' } });
-    const mqttConfig = this.config.get<AppConfig['realtime']>('realtime')!.mqttIngest;
+    const realtimeCfg = this.config.get<AppConfig['realtime']>('realtime')!;
+    const mqttConfig = realtimeCfg.mqttIngest;
+    const modbusConfig = realtimeCfg.modbusIngest ?? {
+      enabled: true,
+      defaultHost: '127.0.0.1',
+      defaultPort: 5020,
+      defaultPollIntervalMs: 2_000,
+      defaultTimeoutMs: 3_000,
+      reconnectMinMs: 1_000,
+      reconnectMaxMs: 15_000,
+    };
 
-    // 设备按 broker 分组：connectionConfig.url 优先，缺省回落全局 Broker
-    const groups = new Map<string, DeviceSubscription[]>();
-    for (const device of devices) {
-      const cfg = (device.connectionConfig ?? {}) as Record<string, unknown>;
-      const topic =
-        typeof cfg.topic === 'string' && cfg.topic
-          ? cfg.topic
-          : `device/${device.deviceCode}/telemetry`;
-      const brokerUrl =
-        typeof cfg.url === 'string' && cfg.url ? cfg.url : mqttConfig.defaultBrokerUrl;
-      const list = groups.get(brokerUrl) ?? [];
-      list.push({
-        tenantId: device.tenantId,
-        deviceId: device.id,
-        deviceCode: device.deviceCode,
-        topic,
-        qos: typeof cfg.qos === 'number' ? cfg.qos : 1,
-      });
-      groups.set(brokerUrl, list);
+    const enabledProtocols: string[] = [];
+    if (mqttConfig.enabled) enabledProtocols.push('MQTT', 'mqtt');
+    if (modbusConfig.enabled) enabledProtocols.push('MODBUS', 'modbus');
+
+    // DeleteDateColumn 软删除过滤由 TypeORM 自动生效
+    const devices =
+      enabledProtocols.length > 0
+        ? await this.deviceRepo.find({ where: { protocol: In(enabledProtocols) } })
+        : [];
+
+    const activeDeviceIds = new Set(devices.map((d) => d.id));
+    for (const id of [...this.lastErrors.keys()]) {
+      if (!activeDeviceIds.has(id)) this.lastErrors.delete(id);
+    }
+    for (const id of [...this.lastStatusWrite.keys()]) {
+      if (!activeDeviceIds.has(id)) this.lastStatusWrite.delete(id);
+    }
+    for (const id of [...this.lastStatusSnapshot.keys()]) {
+      if (!activeDeviceIds.has(id)) this.lastStatusSnapshot.delete(id);
     }
 
-    // 停掉不再需要的驱动，启动/保留仍需要的
-    await Promise.all(
-      [...this.drivers.keys()]
-        .filter((url) => !groups.has(url))
-        .map((url) =>
-          this.drivers
-            .get(url)!
-            .stop()
-            .catch(() => undefined),
-        ),
-    );
+    const desired = new Map<
+      string,
+      {
+        protocol: 'MQTT' | 'MODBUS';
+        endpoint: string;
+        host?: string;
+        port?: number;
+        subscriptions: DeviceSubscription[];
+        signature: string;
+      }
+    >();
+
+    let mqttCount = 0;
+    let modbusCount = 0;
+
+    for (const device of devices) {
+      const proto = device.protocol.toUpperCase();
+      const cfg = (device.connectionConfig ?? {}) as Record<string, unknown>;
+
+      if (proto === 'MQTT' && mqttConfig.enabled) {
+        mqttCount += 1;
+        const topic =
+          typeof cfg.topic === 'string' && cfg.topic
+            ? cfg.topic
+            : `device/${device.deviceCode}/telemetry`;
+        const brokerUrl =
+          typeof cfg.url === 'string' && cfg.url ? cfg.url : mqttConfig.defaultBrokerUrl;
+        const key = `mqtt:${brokerUrl}`;
+        const group = desired.get(key) ?? {
+          protocol: 'MQTT' as const,
+          endpoint: brokerUrl,
+          subscriptions: [],
+          signature: '',
+        };
+        group.subscriptions.push({
+          tenantId: device.tenantId,
+          deviceId: device.id,
+          deviceCode: device.deviceCode,
+          topic,
+          qos: typeof cfg.qos === 'number' ? cfg.qos : 1,
+        });
+        desired.set(key, group);
+      } else if (proto === 'MODBUS' && modbusConfig.enabled) {
+        modbusCount += 1;
+        let host = modbusConfig.defaultHost;
+        let port = modbusConfig.defaultPort;
+        try {
+          const parsed = parseModbusDeviceConfig(cfg, {
+            defaultHost: modbusConfig.defaultHost,
+            defaultPort: modbusConfig.defaultPort,
+            defaultPollIntervalMs: modbusConfig.defaultPollIntervalMs,
+            defaultTimeoutMs: modbusConfig.defaultTimeoutMs,
+          });
+          host = parsed.host;
+          port = parsed.port;
+        } catch (error) {
+          const msg = (error as Error).message;
+          this.logger.warn(`Modbus 设备配置无效（${device.deviceCode}）：${msg}`);
+          await this.handleStatus(
+            {
+              tenantId: device.tenantId,
+              deviceId: device.id,
+              deviceCode: device.deviceCode,
+              topic: `modbus://${host}:${port}`,
+              config: cfg,
+            },
+            false,
+            msg,
+          );
+          continue;
+        }
+
+        const endpoint = `${host}:${port}`;
+        const key = `modbus:${endpoint}`;
+        const group = desired.get(key) ?? {
+          protocol: 'MODBUS' as const,
+          endpoint,
+          host,
+          port,
+          subscriptions: [],
+          signature: '',
+        };
+        group.subscriptions.push({
+          tenantId: device.tenantId,
+          deviceId: device.id,
+          deviceCode: device.deviceCode,
+          topic: `modbus://${endpoint}`,
+          config: cfg,
+        });
+        desired.set(key, group);
+      }
+    }
+
+    // 计算每个驱动分组的配置签名（配置或设备集合变化时触发重建）
+    for (const group of desired.values()) {
+      group.signature = JSON.stringify(
+        group.subscriptions
+          .map((s) => ({
+            id: s.deviceId,
+            code: s.deviceCode,
+            topic: s.topic,
+            qos: s.qos ?? null,
+            config: s.config ?? null,
+          }))
+          .sort((a, b) => a.id.localeCompare(b.id)),
+      );
+    }
+
+    // 停掉不再需要或配置已变更的驱动
+    const keysToStop = [...this.drivers.entries()]
+      .filter(([key, entry]) => {
+        const next = desired.get(key);
+        return !next || next.signature !== entry.signature;
+      })
+      .map(([key]) => key);
 
     await Promise.all(
-      [...groups.entries()].map(async ([brokerUrl, subscriptions]) => {
-        const existing = this.drivers.get(brokerUrl);
-        if (existing) return; // 已在运行的连接不动，避免订阅抖动
-        await this.startDriver(brokerUrl, subscriptions, mqttConfig);
+      keysToStop.map(async (key) => {
+        const entry = this.drivers.get(key);
+        this.drivers.delete(key);
+        if (entry) await entry.driver.stop().catch(() => undefined);
       }),
     );
 
-    this.logger.log(`MQTT 接入就绪：${devices.length} 台设备，${groups.size} 个 Broker 连接`);
+    // 启动新增或需要重建的驱动
+    await Promise.all(
+      [...desired.entries()].map(async ([key, group]) => {
+        if (this.drivers.has(key)) return;
+        if (group.protocol === 'MQTT') {
+          await this.startMqttDriver(
+            key,
+            group.endpoint,
+            group.subscriptions,
+            group.signature,
+            mqttConfig,
+          );
+        } else {
+          await this.startModbusDriver(
+            key,
+            group.host!,
+            group.port!,
+            group.subscriptions,
+            group.signature,
+            modbusConfig,
+          );
+        }
+      }),
+    );
+
+    this.logger.log(
+      `设备接入就绪：MQTT ${mqttCount} 台，Modbus ${modbusCount} 台，共 ${this.drivers.size} 个活跃驱动连接`,
+    );
   }
 
-  private async startDriver(
+  private async startMqttDriver(
+    key: string,
     brokerUrl: string,
     subscriptions: DeviceSubscription[],
+    signature: string,
     mqttConfig: AppConfig['realtime']['mqttIngest'],
   ): Promise<void> {
+    let driverRef: ProtocolDriver | null = null;
+    const isCurrent = () => driverRef !== null && this.drivers.get(key)?.driver === driverRef;
+
     const context: DriverContext = {
-      onMessage: (device, _topic, points) => this.handleTelemetry(device, points),
-      onStatus: (device, online) => this.handleStatus(device, online),
-      onStatusAll: () => {
-        // Broker 断线：不批量写库，仅由订阅端感知（Socket.IO 心跳）；恢复后首条报文会再置在线
-        this.logger.warn(`Broker 断开：${brokerUrl}`);
+      onMessage: (device, _topic, points) => {
+        if (!isCurrent()) return;
+        void this.handleTelemetry(device, points);
       },
-      onError: (source, error) => this.logger.warn(`驱动异常 [${source}]：${error.message}`),
+      onStatus: (device, online, errorMessage) => {
+        if (!isCurrent()) return;
+        void this.handleStatus(device, online, errorMessage);
+      },
+      onStatusAll: (_online, errorMessage) => {
+        if (!isCurrent()) return;
+        // Broker 断线：不批量写库，仅由订阅端感知（Socket.IO 心跳）；恢复后首条报文会再置在线
+        this.logger.warn(`Broker 断开：${brokerUrl}${errorMessage ? `（${errorMessage}）` : ''}`);
+      },
+      onError: (source, error) => {
+        if (!isCurrent()) return;
+        this.logger.warn(`驱动异常 [${source}]：${error.message}`);
+      },
     };
     const driver = new MqttDriver(
       {
@@ -138,15 +325,76 @@ export class DeviceIngestService implements OnApplicationBootstrap, OnApplicatio
       },
       context,
     );
-    this.drivers.set(brokerUrl, driver);
+    driverRef = driver;
+    this.drivers.set(key, { driver, signature });
     try {
       await driver.start(subscriptions);
     } catch (error) {
-      this.drivers.delete(brokerUrl);
+      this.drivers.delete(key);
       // 必须显式 stop：mqtt.js 的 reconnectPeriod 会让客户端在后台持续重连，
       // 仅从 drivers 表移除会留下一条无人管理的孤儿连接。
       await driver.stop().catch(() => undefined);
       this.logger.error(`MQTT 驱动启动失败 ${brokerUrl}：${(error as Error).message}`);
+    }
+  }
+
+  private async startModbusDriver(
+    key: string,
+    host: string,
+    port: number,
+    subscriptions: DeviceSubscription[],
+    signature: string,
+    modbusConfig: AppConfig['realtime']['modbusIngest'],
+  ): Promise<void> {
+    let driverRef: ProtocolDriver | null = null;
+    const isCurrent = () => driverRef !== null && this.drivers.get(key)?.driver === driverRef;
+
+    const context: DriverContext = {
+      onMessage: (device, _topic, points) => {
+        if (!isCurrent()) return;
+        void this.handleTelemetry(device, points);
+      },
+      onStatus: (device, online, errorMessage) => {
+        if (!isCurrent()) return;
+        void this.handleStatus(device, online, errorMessage);
+      },
+      onStatusAll: (online, errorMessage) => {
+        if (!isCurrent()) return;
+        if (!online) {
+          this.logger.warn(
+            `Modbus 端点断开：${host}:${port}${errorMessage ? `（${errorMessage}）` : ''}`,
+          );
+        }
+      },
+      onError: (source, error) => {
+        if (!isCurrent()) return;
+        this.logger.warn(`Modbus 驱动异常 [${source}]：${error.message}`);
+      },
+    };
+
+    const driver = new ModbusTcpDriver(
+      {
+        host,
+        port,
+        defaults: {
+          defaultHost: modbusConfig.defaultHost,
+          defaultPort: modbusConfig.defaultPort,
+          defaultPollIntervalMs: modbusConfig.defaultPollIntervalMs,
+          defaultTimeoutMs: modbusConfig.defaultTimeoutMs,
+        },
+        reconnectMinMs: modbusConfig.reconnectMinMs,
+        reconnectMaxMs: modbusConfig.reconnectMaxMs,
+      },
+      context,
+    );
+    driverRef = driver;
+    this.drivers.set(key, { driver, signature });
+    try {
+      await driver.start(subscriptions);
+    } catch (error) {
+      this.drivers.delete(key);
+      await driver.stop().catch(() => undefined);
+      this.logger.error(`Modbus 驱动启动失败 ${host}:${port}：${(error as Error).message}`);
     }
   }
 
@@ -183,6 +431,7 @@ export class DeviceIngestService implements OnApplicationBootstrap, OnApplicatio
     });
 
     // 遥测落库广播后评估告警规则（失败不影响遥测主流程）
+    // 注意：在线状态由各协议驱动通过 context.onStatus 显式上报，避免异步落库滞后覆盖部分错误或断线离线态
     void this.alertService
       .evaluate(
         device.tenantId,
@@ -192,26 +441,56 @@ export class DeviceIngestService implements OnApplicationBootstrap, OnApplicatio
       .catch((err) =>
         this.logger.warn(`告警评估失败（device=${device.deviceCode}）：${(err as Error).message}`),
       );
-
-    // 首条报文即视为上线；状态落库按 MQTT 状态限流窗口节流
-    await this.handleStatus(device, true);
   }
 
-  /** 设备上下线：广播 + 状态落库（节流，避免高频报文反复 UPDATE） */
-  private async handleStatus(device: DeviceSubscription, online: boolean): Promise<void> {
+  /** 设备上下线：广播 + 状态落库（离线去重立即落库，在线按节流窗口落库） */
+  private async handleStatus(
+    device: DeviceSubscription,
+    online: boolean,
+    errorMessage?: string | null,
+  ): Promise<void> {
+    let nextError: string | null;
+    if (errorMessage !== undefined) {
+      nextError = errorMessage;
+    } else if (online) {
+      nextError = null;
+    } else {
+      nextError = this.lastErrors.get(device.deviceId) ?? null;
+    }
+    this.lastErrors.set(device.deviceId, nextError);
+
+    // 连续相同离线状态与错误信息做去重，避免远端长期不可达时重连风暴刷屏写库与广播
+    const prev = this.lastStatusSnapshot.get(device.deviceId);
+    if (!online && prev && !prev.online && prev.error === nextError) {
+      return;
+    }
+    this.lastStatusSnapshot.set(device.deviceId, { online, error: nextError });
+
     this.realtime.broadcastDeviceStatus(device.tenantId, device.deviceId, {
       deviceId: device.deviceId,
       deviceCode: device.deviceCode,
       tenantId: device.tenantId,
       status: online ? 1 : 0,
       lastOnlineAt: online ? new Date().toISOString() : null,
+      error: nextError,
     });
+
+    if (!online) {
+      // 离线立即落库，并重置在线节流计时，保证恢复后首条数据可立即写回在线态
+      this.lastStatusWrite.delete(device.deviceId);
+      try {
+        await this.deviceRepo.update({ id: device.deviceId }, { status: 0 });
+      } catch {
+        // 状态写入失败不影响主流程
+      }
+      return;
+    }
 
     const now = Date.now();
     const last = this.lastStatusWrite.get(device.deviceId) ?? 0;
     const throttleMs =
       this.config.get<AppConfig['realtime']>('realtime')!.mqttIngest.statusThrottleMs;
-    if (!online || now - last < throttleMs) return;
+    if (now - last < throttleMs) return;
     this.lastStatusWrite.set(device.deviceId, now);
 
     try {

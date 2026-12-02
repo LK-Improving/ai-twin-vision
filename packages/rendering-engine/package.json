@@ -14,6 +14,7 @@
   "dependencies": {
     "@dt/shared-types": "workspace:*",
     "cesium": "^1.121.0",
+    "ol": "^10.11.0",
     "three": "^0.168.0"
   },
   "devDependencies": {

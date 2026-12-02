@@ -1,6 +1,6 @@
 ---
 description: "数字孪生 REST、Swagger、统一响应、JWT、上传与 Socket.IO 契约规则"
-globs: "apps/backend/widget-server/src/**/*.ts,apps/frontend/builder/src/services/**,packages/shared-types/src/**,docs/**,.agents/Documents/接口设计/**"
+globs: "apps/backend/widget-server/src/**/*.ts,apps/frontend/builder/src/services/**,packages/shared-types/src/**,docs/**,.agents/docs/**"
 alwaysApply: false
 ---
 

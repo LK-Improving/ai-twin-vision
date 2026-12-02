@@ -7,17 +7,53 @@ import type {
   TilesetConfig,
 } from '@dt/shared-types';
 import { createImageryLayer } from './imagery';
-import type { IonEndpointResolver } from './imagery';
+import type { AssetErrorCallback, IonEndpointResolver } from './imagery';
 import { createTileset } from './tileset';
 
 export interface CesiumEngineOptions {
   container: HTMLElement;
   config: CesiumConfig;
-  /** 长期令牌：仅“无后端开发模式”的回退路径，上线应用应留空 */
+  /** 长期令牌：仅保留签名兼容；Ion 资产已统一走后端短期 endpoint，不再下发长期令牌 */
   ionToken?: string;
-  /** 向平台后端换该资产的短期 endpoint（迭代 2.2）；自建与第三方托管资产都走它 */
+  /** 向平台后端换该资产的短期 endpoint（迭代 2.2 / 阶段 3）；影像、地形、3D Tiles 均走它 */
   resolveIonEndpoint?: IonEndpointResolver;
+  /** 资产加载/授权失败回调，转发给 TwinViewer error 事件 */
+  onAssetError?: AssetErrorCallback;
   cesiumBaseUrl: string;
+}
+
+function imagerySourceKey(cfg: ImageryLayerConfig): string {
+  return JSON.stringify([
+    cfg.provider,
+    cfg.url ?? '',
+    cfg.assetId ?? '',
+    cfg.layer ?? '',
+    cfg.style ?? '',
+    cfg.format ?? '',
+    cfg.tileMatrixSetID ?? '',
+    cfg.maximumLevel ?? '',
+  ]);
+}
+
+function tilesetSourceKey(cfg: TilesetConfig): string {
+  return JSON.stringify([
+    cfg.provider ?? '',
+    cfg.url ?? '',
+    cfg.assetId ?? '',
+    cfg.maximumScreenSpaceError ?? '',
+    cfg.heightOffset ?? '',
+  ]);
+}
+
+function terrainSourceKey(t: CesiumConfig['terrain'] | undefined): string {
+  if (!t?.enabled) return 'disabled';
+  return JSON.stringify([
+    t.provider ?? '',
+    t.url ?? '',
+    t.assetId ?? '',
+    Boolean(t.requestVertexNormals),
+    Boolean(t.requestWaterMask),
+  ]);
 }
 
 /**
@@ -30,8 +66,12 @@ export class CesiumEngine {
   private config: CesiumConfig;
   /** 影像图层 id → Cesium 图层 映射，用于按配置切换可见性 */
   private readonly imageryMap = new Map<string, Cesium.ImageryLayer>();
+  private readonly imageryKeyMap = new Map<string, string>();
   /** 3D Tiles id → 图层 映射 */
   private readonly tilesetMap = new Map<string, Cesium.Cesium3DTileset>();
+  private readonly tilesetKeyMap = new Map<string, string>();
+  /** 当前已应用的地形配置签名，避免无变化时重复请求 */
+  private appliedTerrainKey = 'disabled';
 
   constructor(opts: CesiumEngineOptions) {
     this.opts = opts;
@@ -110,31 +150,117 @@ export class CesiumEngine {
     const viewer = this.viewer;
     if (!viewer) return;
     for (const layerCfg of this.config.imageryLayers) {
-      const layer = await createImageryLayer(layerCfg, this.opts.resolveIonEndpoint);
-      if (layer) {
-        viewer.imageryLayers.add(layer);
-        this.imageryMap.set(layerCfg.id, layer);
-      }
+      const layer = await createImageryLayer(
+        layerCfg,
+        this.opts.resolveIonEndpoint,
+        this.opts.onAssetError,
+      );
+      if (!layer) continue;
+      if (viewer.isDestroyed()) return;
+      viewer.imageryLayers.add(layer);
+      this.imageryMap.set(layerCfg.id, layer);
+      this.imageryKeyMap.set(layerCfg.id, imagerySourceKey(layerCfg));
     }
   }
 
-  /** 地形（可选） */
+  /** 地形（可选，支持 URL 与 Cesium Ion 短期 endpoint） */
   private async applyTerrain(): Promise<void> {
+    await this.syncTerrain(this.config.terrain);
+  }
+
+  /** 协调地形配置：支持运行期开关、切源，失败时回退到椭球地形并上报错误 */
+  async syncTerrain(terrain: CesiumConfig['terrain'] | undefined): Promise<void> {
     const viewer = this.viewer;
-    const terrain = this.config.terrain;
-    if (!viewer || !terrain?.enabled || !terrain.url) return;
+    if (!viewer || viewer.isDestroyed()) return;
+
+    const nextKey = terrainSourceKey(terrain);
+    if (
+      terrain?.enabled &&
+      terrain.exaggeration !== undefined &&
+      Number.isFinite(terrain.exaggeration)
+    ) {
+      (viewer.scene.globe as unknown as { verticalExaggeration?: number }).verticalExaggeration =
+        terrain.exaggeration;
+    }
+
+    if (nextKey === this.appliedTerrainKey) return;
+
+    if (!terrain?.enabled) {
+      viewer.terrainProvider = new Cesium.EllipsoidTerrainProvider();
+      this.appliedTerrainKey = 'disabled';
+      return;
+    }
+
+    const isIon =
+      terrain.provider === 'ION' || (!terrain.url && typeof terrain.assetId === 'number');
+
+    let source: string | Cesium.Resource;
+    const assetId = isIon ? (terrain.assetId ?? 1) : undefined;
+
+    if (isIon) {
+      let endpoint: Awaited<ReturnType<IonEndpointResolver>> | undefined;
+      let resolveErr: unknown;
+      try {
+        endpoint = await this.opts.resolveIonEndpoint?.(assetId!);
+      } catch (err) {
+        resolveErr = err;
+        console.warn('[rendering-engine] Ion 地形换取 endpoint 失败:', err);
+      }
+
+      if (!endpoint?.url || !endpoint?.accessToken) {
+        const reason =
+          resolveErr instanceof Error && resolveErr.message
+            ? resolveErr.message
+            : '未拿到后端签发的 Ion 地形 endpoint（服务端未配置令牌、令牌已过期或无权访问该资产）';
+        console.warn(`[rendering-engine] Ion 地形（asset=${assetId}）${reason}，已回退至默认椭球`);
+        this.opts.onAssetError?.({
+          assetType: 'TERRAIN',
+          name: `Ion 地形 #${assetId}`,
+          assetId,
+          message: `Ion 地形加载失败：${reason}`,
+          error: resolveErr,
+        });
+        if (!viewer.isDestroyed()) {
+          viewer.terrainProvider = new Cesium.EllipsoidTerrainProvider();
+        }
+        this.appliedTerrainKey = nextKey;
+        return;
+      }
+
+      source = new Cesium.Resource({
+        url: endpoint.url,
+        headers: { Authorization: `Bearer ${endpoint.accessToken}` },
+      });
+    } else {
+      if (!terrain.url) return;
+      source = terrain.url;
+    }
+
     try {
-      const provider = await Cesium.CesiumTerrainProvider.fromUrl(terrain.url, {
+      const provider = await Cesium.CesiumTerrainProvider.fromUrl(source, {
         requestVertexNormals: terrain.requestVertexNormals ?? false,
         requestWaterMask: terrain.requestWaterMask ?? false,
       });
+      if (viewer.isDestroyed()) return;
       viewer.terrainProvider = provider;
+      this.appliedTerrainKey = nextKey;
       if (terrain.exaggeration && Number.isFinite(terrain.exaggeration)) {
         (viewer.scene.globe as unknown as { verticalExaggeration?: number }).verticalExaggeration =
           terrain.exaggeration;
       }
     } catch (err) {
       console.error('[rendering-engine] 地形加载失败:', err);
+      this.opts.onAssetError?.({
+        assetType: 'TERRAIN',
+        name: isIon ? `Ion 地形 #${assetId}` : '自定义地形',
+        assetId,
+        message: `地形加载失败：${err instanceof Error ? err.message : String(err)}`,
+        error: err,
+      });
+      if (!viewer.isDestroyed()) {
+        viewer.terrainProvider = new Cesium.EllipsoidTerrainProvider();
+      }
+      this.appliedTerrainKey = nextKey;
     }
   }
 
@@ -143,11 +269,15 @@ export class CesiumEngine {
     const viewer = this.viewer;
     if (!viewer) return;
     for (const t of this.config.tilesets) {
-      const tileset = await createTileset(t);
-      if (tileset) {
-        viewer.scene.primitives.add(tileset);
-        this.tilesetMap.set(t.id, tileset);
+      const tileset = await createTileset(t, this.opts.resolveIonEndpoint, this.opts.onAssetError);
+      if (!tileset) continue;
+      if (viewer.isDestroyed()) {
+        if (!tileset.isDestroyed()) tileset.destroy();
+        return;
       }
+      viewer.scene.primitives.add(tileset);
+      this.tilesetMap.set(t.id, tileset);
+      this.tilesetKeyMap.set(t.id, tilesetSourceKey(t));
     }
   }
 
@@ -271,73 +401,128 @@ export class CesiumEngine {
     this.applySceneOptions();
     this.applyEnvironment();
     void this.syncImagery(config.imageryLayers);
+    void this.syncTerrain(config.terrain);
     void this.syncTilesets(config.tilesets);
   }
 
   /**
-   * 按最新配置协调影像图层：新增、移除、切换可见性与透明度。
-   * 是「删除/隐藏底图即时生效」的关键。
+   * 按最新配置协调影像图层：新增、移除、切源重建、切换可见性与透明度。
+   * 是「删除/隐藏/切换底图即时生效」的关键。
    */
   async syncImagery(configs: ImageryLayerConfig[]): Promise<void> {
     const viewer = this.viewer;
-    if (!viewer) return;
+    if (!viewer || viewer.isDestroyed()) return;
     const desiredIds = new Set(configs.map((c) => c.id));
     // 1) 移除配置中已不存在的图层（用户点了删除）
     for (const [id, layer] of this.imageryMap) {
       if (!desiredIds.has(id)) {
-        viewer.imageryLayers.remove(layer);
+        viewer.imageryLayers.remove(layer, true);
         this.imageryMap.delete(id);
+        this.imageryKeyMap.delete(id);
       }
     }
     // 2) 新增或更新仍在配置中的图层
     for (const cfg of configs) {
       const existing = this.imageryMap.get(cfg.id);
-      if (existing) {
+      const nextKey = imagerySourceKey(cfg);
+      const prevKey = this.imageryKeyMap.get(cfg.id);
+      if (existing && prevKey === nextKey) {
         existing.show = cfg.show;
         existing.alpha = cfg.alpha ?? 1;
         existing.brightness = cfg.brightness ?? 1;
-      } else if (cfg.show) {
-        // 仅当 show=true 才创建（createImageryLayer 对 show=false 会返回 undefined）
-        const layer = await createImageryLayer(cfg, this.opts.resolveIonEndpoint);
-        if (layer) {
+      } else {
+        if (existing) {
+          viewer.imageryLayers.remove(existing, true);
+          this.imageryMap.delete(cfg.id);
+          this.imageryKeyMap.delete(cfg.id);
+        }
+        if (cfg.show) {
+          const layer = await createImageryLayer(
+            cfg,
+            this.opts.resolveIonEndpoint,
+            this.opts.onAssetError,
+          );
+          if (!layer) continue;
+          if (viewer.isDestroyed()) return;
           viewer.imageryLayers.add(layer);
           this.imageryMap.set(cfg.id, layer);
+          this.imageryKeyMap.set(cfg.id, nextKey);
         }
       }
     }
   }
 
   /**
-   * 按最新配置协调 3D Tiles 图层：移除已删除的、新增 show=true 的。
-   * 与 syncImagery 同属「图层增删运行期生效」修复。
+   * 按最新配置协调 3D Tiles 图层：移除已删除/关闭/切源的并销毁 WebGL 资源，新增 show=true 的。
    */
   async syncTilesets(configs: TilesetConfig[]): Promise<void> {
     const viewer = this.viewer;
-    if (!viewer) return;
-    const desiredIds = new Set(configs.map((c) => c.id));
+    if (!viewer || viewer.isDestroyed()) return;
+    const desiredMap = new Map(configs.map((c) => [c.id, c]));
+
     for (const [id, tileset] of this.tilesetMap) {
-      if (!desiredIds.has(id)) {
+      const cfg = desiredMap.get(id);
+      const changed = !cfg || !cfg.show || this.tilesetKeyMap.get(id) !== tilesetSourceKey(cfg);
+      if (changed) {
         viewer.scene.primitives.remove(tileset);
+        if (!tileset.isDestroyed()) tileset.destroy();
         this.tilesetMap.delete(id);
+        this.tilesetKeyMap.delete(id);
       }
     }
+
     for (const cfg of configs) {
       if (this.tilesetMap.has(cfg.id) || !cfg.show) continue;
-      const tileset = await createTileset(cfg);
-      if (tileset) {
-        viewer.scene.primitives.add(tileset);
-        this.tilesetMap.set(cfg.id, tileset);
+      const tileset = await createTileset(
+        cfg,
+        this.opts.resolveIonEndpoint,
+        this.opts.onAssetError,
+      );
+      if (!tileset) continue;
+      if (viewer.isDestroyed()) {
+        if (!tileset.isDestroyed()) tileset.destroy();
+        return;
       }
+      viewer.scene.primitives.add(tileset);
+      this.tilesetMap.set(cfg.id, tileset);
+      this.tilesetKeyMap.set(cfg.id, tilesetSourceKey(cfg));
     }
   }
 
-  /** 释放 Viewer（必须在 destroy 时调用） */
+  /** 释放 Viewer 与全部 3D Tiles / 影像资源（必须在 destroy 时调用） */
   destroy(): void {
-    if (this.viewer && !this.viewer.isDestroyed()) {
-      this.viewer.destroy();
+    const viewer = this.viewer;
+    for (const tileset of this.tilesetMap.values()) {
+      if (viewer && !viewer.isDestroyed()) {
+        viewer.scene.primitives.remove(tileset);
+      }
+      if (!tileset.isDestroyed()) {
+        tileset.destroy();
+      }
+    }
+    this.tilesetMap.clear();
+    this.tilesetKeyMap.clear();
+    this.imageryMap.clear();
+    this.imageryKeyMap.clear();
+    this.appliedTerrainKey = 'disabled';
+
+    if (viewer && !viewer.isDestroyed()) {
+      // 提前取得 WebGL 上下文句柄：Cesium viewer.destroy() 不会主动触发 loseContext，
+      // 在 SPA 反复进出场景时会导致浏览器活跃 WebGL 上下文线性累积并最终触发 context lost。
+      const gl = (
+        viewer.scene as unknown as {
+          context?: { _gl?: WebGLRenderingContext | WebGL2RenderingContext };
+        }
+      )?.context?._gl;
+      viewer.destroy();
+      try {
+        if (gl && !gl.isContextLost()) {
+          gl.getExtension('WEBGL_lose_context')?.loseContext();
+        }
+      } catch {
+        // 忽略上下文已释放时的异常
+      }
     }
     this.viewer = undefined;
-    this.imageryMap.clear();
-    this.tilesetMap.clear();
   }
 }

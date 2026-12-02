@@ -30,11 +30,11 @@ import configuration from '../config/configuration';
 import { createSwaggerBuilder } from '../config/swagger';
 
 /**
- * 入库位置：治理规范约定接口产物放 `.agents/Documents/接口设计/`。
+ * 入库位置：治理规范约定接口产物放 `.agents/docs/`。
  * 本文件无论从 src/scripts 还是编译后的 dist/scripts 执行，到仓库根都是向上 5 层，路径不分叉。
  */
 const ROOT_DIR = resolve(__dirname, '../../../../../');
-const OUTPUT_FILE = join(ROOT_DIR, '.agents', 'Documents', '接口设计', 'openapi.json');
+const OUTPUT_FILE = join(ROOT_DIR, '.agents', 'docs', 'openapi.json');
 
 /** 与 app.module.ts 相同的 env 文件选择约定（.env.dev / .env.test / .env.prod） */
 const ENV_FILE_ALIAS: Record<string, string> = {

@@ -49,7 +49,11 @@ export interface CesiumConfig {
   /** 地形服务 */
   terrain: {
     enabled: boolean;
+    /** 地形来源：URL（默认，兼容历史配置）或 ION（经后端换取短期 endpoint） */
+    provider?: 'URL' | 'ION';
     url?: string;
+    /** Ion 地形资产 ID（如 Cesium World Terrain = 1） */
+    assetId?: number;
     /** 是否开启地形光照与水面遮罩 */
     requestWaterMask?: boolean;
     requestVertexNormals?: boolean;
@@ -111,7 +115,11 @@ export interface ImageryLayerConfig {
 export interface TilesetConfig {
   id: string;
   name: string;
-  url: string;
+  /** 来源：URL（默认，兼容历史配置）或 ION（经后端换取短期 endpoint） */
+  provider?: 'URL' | 'ION';
+  url?: string;
+  /** Ion 3D Tiles 资产 ID（如 Cesium OSM Buildings = 96188） */
+  assetId?: number;
   show: boolean;
   /** 屏幕空间误差，越大越省性能 */
   maximumScreenSpaceError?: number;
@@ -192,8 +200,8 @@ export const DEFAULT_LOD_CONFIG: LodConfig = {
 export interface PerfStats {
   /** 当前帧率 */
   fps: number;
-  /** JS 堆内存占用（MB） */
-  memoryMb: number;
+  /** JS 堆内存占用（MB）；浏览器不提供可靠内存指标时为 null，不得记为 0 */
+  memoryMb: number | null;
   /** 单帧 Draw Call 数量 */
   drawCalls: number;
   /** 三角面数 */

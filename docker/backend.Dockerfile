@@ -18,9 +18,12 @@ COPY apps/backend/widget-server ./apps/backend/widget-server
 # pnpm v10 默认只允许从开了 inject-workspace-packages 的 workspace 做 deploy，
 # 否则报 ERR_PNPM_DEPLOY_NONINJECTED_WORKSPACE。改 .npmrc 会影响整个仓库的安装语义
 # （硬链接会变成拷贝），所以这里只给 deploy 加 --legacy 保持原行为。
+# 同时修正 @nestjs/swagger 插件在 monorepo 符号链接下生成的相对路径 require("../../../packages/shared-types/dist/...")，
+# 使其指向容器内已部署的 @dt/shared-types 包。
 RUN pnpm --filter @dt/shared-types build \
  && pnpm --filter @dt/widget-server build \
- && pnpm deploy --legacy --filter @dt/widget-server --prod /output
+ && pnpm deploy --legacy --filter @dt/widget-server --prod /output \
+ && node -e "const fs=require('fs'),path=require('path');const walk=(d)=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);if(e.isDirectory())walk(p);else if(p.endsWith('.js')){const s=fs.readFileSync(p,'utf8');const r=s.replace(/require\([\"'](?:\.\.\/)+packages\/shared-types\/dist\/([^\"']+)[\"']\)/g,'require(\"@dt/shared-types/dist/\$1\")');if(r!==s)fs.writeFileSync(p,r);}}};walk('/output/dist');"
 
 # ---------- runtime stage ----------
 FROM node:20-alpine AS runtime
@@ -31,6 +34,8 @@ RUN apk add --no-cache curl tzdata \
  && addgroup -S app && adduser -S app -G app
 
 COPY --from=builder --chown=app:app /output ./
+# 基线迁移（InitSchema）与首次初始化脚本会读取 src/database/sql/01_schema.sql
+COPY --from=builder --chown=app:app /workspace/apps/backend/widget-server/src/database/sql ./src/database/sql
 RUN mkdir -p /app/uploads /app/logs && chown -R app:app /app/uploads /app/logs
 
 USER app

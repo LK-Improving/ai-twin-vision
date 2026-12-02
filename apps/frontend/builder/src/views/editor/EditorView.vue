@@ -68,12 +68,25 @@ function collectNodeIds(list = store.page.nodes, acc: string[] = []): string[] {
 }
 
 // -------------------------------------------------------------- 生命周期
+let unmounted = false;
+let loadSeq = 0;
+
+async function openSceneWithCollab(id: string): Promise<void> {
+  const seq = ++loadSeq;
+  store.stopCollab();
+  await store.loadScene(id);
+  // 异步加载期间若已卸载或切换到了其他场景，直接放弃启动协同会话，避免泄漏与串场
+  if (unmounted || seq !== loadSeq) return;
+  void store.startCollab(id);
+}
+
 onMounted(async () => {
   if (!sceneId.value) {
     toast.error('缺少场景 ID');
     return;
   }
-  await store.loadScene(sceneId.value);
+  await openSceneWithCollab(sceneId.value);
+  if (unmounted) return;
   store.startAutoSave();
   store.installGuard();
   window.addEventListener('keydown', onKeydown);
@@ -81,6 +94,9 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  unmounted = true;
+  loadSeq += 1;
+  store.stopCollab();
   store.stopAutoSave();
   store.uninstallGuard();
   window.removeEventListener('keydown', onKeydown);
@@ -169,7 +185,12 @@ function onKeyup(e: KeyboardEvent): void {
 
 // 离开编辑器路由时询问（兜底于 beforeunload 守卫）
 watch(sceneId, (id) => {
-  if (id) void store.loadScene(id);
+  if (id) {
+    void openSceneWithCollab(id);
+  } else {
+    loadSeq += 1;
+    store.stopCollab();
+  }
 });
 </script>
 

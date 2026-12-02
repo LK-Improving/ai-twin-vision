@@ -10,6 +10,14 @@ import {
   RealtimeClientEvent,
   RealtimeServerEvent,
   type AlertTriggeredPayload,
+  type CollabAwarenessPayload,
+  type CollabErrorPayload,
+  type CollabJoinPayload,
+  type CollabLeavePayload,
+  type CollabMembersPayload,
+  type CollabSyncPayload,
+  type CollabUpdateClientPayload,
+  type CollabUpdateServerPayload,
   type DeviceStatusPayload,
   type RealtimeSubscribePayload,
   type TelemetryPushPayload,
@@ -21,16 +29,25 @@ export type TelemetryHandler = (payload: TelemetryPushPayload) => void;
 export type DeviceStatusHandler = (payload: DeviceStatusPayload) => void;
 export type AlertHandler = (payload: AlertTriggeredPayload) => void;
 export type ConnectionHandler = (connected: boolean) => void;
+export type CollabSyncHandler = (payload: CollabSyncPayload) => void;
+export type CollabUpdateHandler = (payload: CollabUpdateServerPayload) => void;
+export type CollabMembersHandler = (payload: CollabMembersPayload) => void;
+export type CollabErrorHandler = (payload: CollabErrorPayload) => void;
 
 class RealtimeClient {
   private socket: Socket | null = null;
   private connecting: Promise<void> | null = null;
   private subscribedDevices = new Set<string>();
   private sceneId: string | null = null;
+  private collabSceneId: string | null = null;
   private telemetryHandlers = new Set<TelemetryHandler>();
   private statusHandlers = new Set<DeviceStatusHandler>();
   private alertHandlers = new Set<AlertHandler>();
   private connectionHandlers = new Set<ConnectionHandler>();
+  private collabSyncHandlers = new Set<CollabSyncHandler>();
+  private collabUpdateHandlers = new Set<CollabUpdateHandler>();
+  private collabMembersHandlers = new Set<CollabMembersHandler>();
+  private collabErrorHandlers = new Set<CollabErrorHandler>();
   /** Access Token 主动续期定时器 */
   private authTimer: number | null = null;
   /**
@@ -102,6 +119,22 @@ class RealtimeClient {
 
       socket.on(RealtimeServerEvent.ALERT_TRIGGERED, (payload: AlertTriggeredPayload) => {
         this.alertHandlers.forEach((h) => h(payload));
+      });
+
+      socket.on(RealtimeServerEvent.COLLAB_SYNC, (payload: CollabSyncPayload) => {
+        this.collabSyncHandlers.forEach((h) => h(payload));
+      });
+
+      socket.on(RealtimeServerEvent.COLLAB_UPDATE, (payload: CollabUpdateServerPayload) => {
+        this.collabUpdateHandlers.forEach((h) => h(payload));
+      });
+
+      socket.on(RealtimeServerEvent.COLLAB_MEMBERS, (payload: CollabMembersPayload) => {
+        this.collabMembersHandlers.forEach((h) => h(payload));
+      });
+
+      socket.on(RealtimeServerEvent.COLLAB_ERROR, (payload: CollabErrorPayload) => {
+        this.collabErrorHandlers.forEach((h) => h(payload));
       });
 
       socket.on(RealtimeServerEvent.ERROR, (payload: { message?: string }) => {
@@ -201,6 +234,74 @@ class RealtimeClient {
     return () => this.connectionHandlers.delete(handler);
   }
 
+  /* ---------------- Yjs 多人协同通道（复用同一条 Socket.IO 连接） ---------------- */
+
+  /** 加入场景协同房间（重连后自动重放） */
+  joinCollab(sceneId: string): void {
+    if (!sceneId) return;
+    if (this.collabSceneId && this.collabSceneId !== sceneId && this.connected) {
+      this.socket?.emit(RealtimeClientEvent.COLLAB_LEAVE, {
+        sceneId: this.collabSceneId,
+      } satisfies CollabLeavePayload);
+    }
+    this.collabSceneId = sceneId;
+    if (this.connected) {
+      this.socket?.emit(RealtimeClientEvent.COLLAB_JOIN, { sceneId } satisfies CollabJoinPayload);
+    }
+  }
+
+  /** 离开当前协同房间 */
+  leaveCollab(sceneId?: string): void {
+    const target = sceneId ?? this.collabSceneId;
+    if (!target) return;
+    if (this.collabSceneId === target) {
+      this.collabSceneId = null;
+    }
+    if (this.connected) {
+      this.socket?.emit(RealtimeClientEvent.COLLAB_LEAVE, {
+        sceneId: target,
+      } satisfies CollabLeavePayload);
+    }
+  }
+
+  /** 发送 Yjs 增量更新（base64） */
+  sendCollabUpdate(sceneId: string, update: string): void {
+    if (!this.connected || !sceneId || !update) return;
+    this.socket?.emit(RealtimeClientEvent.COLLAB_UPDATE, {
+      sceneId,
+      update,
+    } satisfies CollabUpdateClientPayload);
+  }
+
+  /** 发送当前选中节点感知 */
+  sendCollabAwareness(sceneId: string, selectedNodeId: string | null): void {
+    if (!this.connected || !sceneId) return;
+    this.socket?.emit(RealtimeClientEvent.COLLAB_AWARENESS, {
+      sceneId,
+      selectedNodeId,
+    } satisfies CollabAwarenessPayload);
+  }
+
+  onCollabSync(handler: CollabSyncHandler): () => void {
+    this.collabSyncHandlers.add(handler);
+    return () => this.collabSyncHandlers.delete(handler);
+  }
+
+  onCollabUpdate(handler: CollabUpdateHandler): () => void {
+    this.collabUpdateHandlers.add(handler);
+    return () => this.collabUpdateHandlers.delete(handler);
+  }
+
+  onCollabMembers(handler: CollabMembersHandler): () => void {
+    this.collabMembersHandlers.add(handler);
+    return () => this.collabMembersHandlers.delete(handler);
+  }
+
+  onCollabError(handler: CollabErrorHandler): () => void {
+    this.collabErrorHandlers.add(handler);
+    return () => this.collabErrorHandlers.delete(handler);
+  }
+
   /**
    * 主动续期握手令牌。
    *
@@ -237,10 +338,15 @@ class RealtimeClient {
     this.socket = null;
     this.connected = false;
     this.subscribedDevices.clear();
+    this.collabSceneId = null;
     this.telemetryHandlers.clear();
     this.statusHandlers.clear();
     this.alertHandlers.clear();
     this.connectionHandlers.clear();
+    this.collabSyncHandlers.clear();
+    this.collabUpdateHandlers.clear();
+    this.collabMembersHandlers.clear();
+    this.collabErrorHandlers.clear();
   }
 
   /** 重连后重放全部订阅 */
@@ -250,6 +356,11 @@ class RealtimeClient {
     if (this.sceneId) payload.sceneId = this.sceneId;
     if ((payload.deviceIds?.length ?? 0) > 0 || payload.sceneId) {
       this.socket?.emit(RealtimeClientEvent.SUBSCRIBE, payload);
+    }
+    if (this.collabSceneId) {
+      this.socket?.emit(RealtimeClientEvent.COLLAB_JOIN, {
+        sceneId: this.collabSceneId,
+      } satisfies CollabJoinPayload);
     }
   }
 
