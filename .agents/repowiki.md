@@ -23,16 +23,16 @@ docker/ → PostgreSQL、Redis、MinIO、MQTT/Nginx 等本地运行边界
 
 ## 3. 模块、页面与路由
 
-| 模块或路径 | 文件/目录                                                              | 职责                                                       |
-| ---------- | ---------------------------------------------------------------------- | ---------------------------------------------------------- |
-| 前端入口   | `apps/frontend/builder/src/main.ts`                                    | Vue、Pinia、路由和请求适配器装配                           |
-| 页面       | `apps/frontend/builder/src/views/`                                     | 登录、场景、编辑器、组件、资产、数据、系统、发布大屏       |
-| 前端服务   | `apps/frontend/builder/src/services/api/`, `request.ts`, `realtime.ts` | REST、鉴权续期、上传和 Socket.IO                           |
-| 共享契约   | `packages/shared-types/src/`                                           | 统一响应、DTO、错误码、业务枚举和实时 payload              |
-| 渲染内核   | `packages/rendering-engine/src/`                                       | Cesium/Three 引擎、坐标转换、相机同步、拾取、LOD、资源释放 |
-| 组件库     | `packages/widgets/src/`                                                | ECharts、UI 组件、注册表、运行时渲染                       |
-| 后端入口   | `apps/backend/widget-server/src/main.ts`                               | Helmet、压缩、CORS、静态资源、`/api/v1`、Swagger           |
-| 后端模块   | `apps/backend/widget-server/src/modules/`                              | 鉴权、用户、场景、组件、文件、数据、IoT、日志、AI 等业务   |
+| 模块或路径 | 文件/目录                                 | 职责                                                       |
+| ---------- | ----------------------------------------- | ---------------------------------------------------------- |
+| 前端入口   | `apps/frontend/builder/src/main.ts`       | Vue、Pinia、路由和请求适配器装配                           |
+| 页面       | `apps/frontend/builder/src/views/`        | 登录、场景、编辑器、组件、资产、数据、系统、发布大屏       |
+| 前端服务   | `apps/frontend/builder/src/services/`     | API、鉴权续期、上传和 Socket.IO                            |
+| 共享契约   | `packages/shared-types/src/`              | 统一响应、DTO、错误码、业务枚举和实时 payload              |
+| 渲染内核   | `packages/rendering-engine/src/`          | Cesium/Three 引擎、坐标转换、相机同步、拾取、LOD、资源释放 |
+| 组件库     | `packages/widgets/src/`                   | ECharts、UI 组件、注册表、运行时渲染                       |
+| 后端入口   | `apps/backend/widget-server/src/main.ts`  | Helmet、压缩、CORS、静态资源、`/api/v1`、Swagger           |
+| 后端模块   | `apps/backend/widget-server/src/modules/` | 鉴权、用户、场景、组件、文件、数据、IoT、日志、AI 等业务   |
 
 ## 4. 数据、接口与鉴权
 
@@ -47,5 +47,5 @@ Socket.IO 连接承载设备遥测、状态、告警和场景订阅，前端在�
 - Controller 负责 HTTP/DTO/授权选择，Service 负责业务编排，Entity/Repository/TypeORM 负责持久化；不要在 Controller 写 SQL 或复杂业务。
 - 页面不重复实现请求、续期或 Socket.IO 协议；共享类型变更需同时检查前后端。
 - 三维对象、纹理、事件监听和 WebGL 资源必须在销毁时释放，坐标/相机同步需保持 Cesium 与 Three 的约定。
-- 最小验证：前端 `pnpm --filter @dt/builder typecheck`，后端 `pnpm --filter @dt/widget-server typecheck`，跨包 `pnpm typecheck`。
+- 最小验证命令见根目录 `AGENTS.md`。
 - 待确认：架构文档描述的部分未落地服务不视为当前事实。
