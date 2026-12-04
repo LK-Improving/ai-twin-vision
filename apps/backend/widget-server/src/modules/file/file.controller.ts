@@ -7,6 +7,7 @@ import {
   Param,
   ParseIntPipe,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
   UploadedFile,
@@ -15,7 +16,14 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
-import { ApiBearerAuth, ApiBody, ApiConsumes, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiBody,
+  ApiConsumes,
+  ApiOperation,
+  ApiParam,
+  ApiTags,
+} from '@nestjs/swagger';
 import * as crypto from 'node:crypto';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -28,12 +36,12 @@ import {
   CreateModelAssetDto,
   InitMultipartDto,
   ModelAssetQueryDto,
+  UpdateModelAssetDto,
 } from './dto/file.dto';
 import { CurrentUser, type RequestUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { ResponseMessage } from '../../common/decorators/response-message.decorator';
 import { OperationLog } from '../../common/decorators/operation-log.decorator';
-import { PageQueryDto } from '../../common/dto/page-query.dto';
 
 /**
  * 文件与资产模块控制器。
@@ -157,6 +165,20 @@ export class FileController {
     return this.fileService.completeMultipart(user.tenantId, user.userId, dto);
   }
 
+  @Patch('model-assets/:id')
+  @ApiOperation({ summary: '补录或更新 3D 模型资产元信息' })
+  @ApiParam({ name: 'id', description: '资产 ID' })
+  @RequirePermissions(Permissions.FILE_UPLOAD)
+  @ResponseMessage('更新成功')
+  @OperationLog({ module: '资产管理', action: '更新模型资产' })
+  updateAsset(
+    @CurrentUser() user: RequestUser,
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() dto: UpdateModelAssetDto,
+  ): Promise<ModelAssetItem> {
+    return this.fileService.updateAsset(user.tenantId, id, dto);
+  }
+
   @Delete(':id')
   @ApiOperation({ summary: '删除文件' })
   @ApiParam({ name: 'id', description: '文件 ID' })
@@ -183,7 +205,7 @@ export class ModelAssetController {
   @RequirePermissions(Permissions.COMPONENT_VIEW)
   list(
     @CurrentUser() user: RequestUser,
-    @Query() query: ModelAssetQueryDto & PageQueryDto,
+    @Query() query: ModelAssetQueryDto,
   ): Promise<PageResult<ModelAssetItem>> {
     return this.fileService.paginateAssets(user.tenantId, query);
   }

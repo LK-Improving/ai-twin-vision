@@ -28,6 +28,8 @@ import {
   updateComponentApi,
 } from '@/services/api/component';
 import { formatDateTime } from '@/utils/format';
+import ModelPreviewer from '@/components/ModelPreviewer.vue';
+import { ModelAssetType } from '@dt/shared-types';
 
 const toast = useToast();
 const { confirm } = useConfirm();
@@ -246,6 +248,28 @@ function typeLabel(type: string): string {
   return hit ? hit.label.split(' ')[0] : type;
 }
 
+const previewTarget = ref<{ name: string; url: string; assetType: string } | null>(null);
+
+function accessibleModelUrl(item: ComponentListItem): string | null {
+  const url = item.modelUrl?.trim() ?? '';
+  if (!url.startsWith('/') && !url.startsWith('http://') && !url.startsWith('https://'))
+    return null;
+  return url;
+}
+
+function previewAssetType(item: ComponentListItem): string {
+  if (item.componentType === 'TILES_3D') return ModelAssetType.TILES_3D;
+  const url = item.modelUrl?.toLowerCase() ?? '';
+  if (url.includes('tileset.json') || url.endsWith('.json')) return ModelAssetType.TILES_3D;
+  return ModelAssetType.GLB;
+}
+
+function openModelPreview(item: ComponentListItem): void {
+  const url = accessibleModelUrl(item);
+  if (!url) return;
+  previewTarget.value = { name: item.name, url, assetType: previewAssetType(item) };
+}
+
 onMounted(() => {
   void fetchList();
 });
@@ -281,7 +305,12 @@ onMounted(() => {
       <section class="main">
         <div class="toolbar">
           <div class="w-72">
-            <BaseInput :model-value="keyword" placeholder="搜索组件名称" clearable @update:model-value="onSearch" />
+            <BaseInput
+              :model-value="keyword"
+              placeholder="搜索组件名称"
+              clearable
+              @update:model-value="onSearch"
+            />
           </div>
           <div class="flex-1" />
           <BaseButton icon="refresh" @click="void fetchList()">刷新</BaseButton>
@@ -317,7 +346,18 @@ onMounted(() => {
                 <p class="card-type">{{ typeLabel(item.componentType) }} · {{ item.version }}</p>
                 <p class="card-time">{{ formatDateTime(item.createdAt) }}</p>
                 <div class="card-actions">
-                  <BaseButton size="sm" type="text" icon="edit" @click="void openEdit(item)">编辑</BaseButton>
+                  <BaseButton
+                    v-if="accessibleModelUrl(item)"
+                    size="sm"
+                    type="text"
+                    icon="eye"
+                    @click="openModelPreview(item)"
+                  >
+                    预览
+                  </BaseButton>
+                  <BaseButton size="sm" type="text" icon="edit" @click="void openEdit(item)">
+                    编辑
+                  </BaseButton>
                   <div class="flex-1" />
                   <button class="icon-btn danger" @click="void onDelete(item)">
                     <IconBase name="trash" :size="15" />
@@ -332,8 +372,18 @@ onMounted(() => {
               :page="page"
               :limit="limit"
               :total="total"
-              @update:page="(v) => { onChangePage(v); void fetchList(); }"
-              @update:limit="(v) => { onChangeLimit(v); void fetchList(); }"
+              @update:page="
+                (v) => {
+                  onChangePage(v);
+                  void fetchList();
+                }
+              "
+              @update:limit="
+                (v) => {
+                  onChangeLimit(v);
+                  void fetchList();
+                }
+              "
             />
           </div>
         </template>
@@ -368,18 +418,22 @@ onMounted(() => {
 
         <label class="form-item">
           <span class="form-label">组件描述</span>
-          <BaseTextarea v-model="(form.description as string)" :rows="2" placeholder="描述组件用途与适用场景" />
+          <BaseTextarea
+            v-model="form.description as string"
+            :rows="2"
+            placeholder="描述组件用途与适用场景"
+          />
         </label>
 
         <label class="form-item">
           <span class="form-label">缩略图地址</span>
-          <BaseInput v-model="(form.thumbnailUrl as string)" placeholder="https://.../thumb.png" />
+          <BaseInput v-model="form.thumbnailUrl as string" placeholder="https://.../thumb.png" />
         </label>
 
         <div class="form-item">
           <span class="form-label">配置 Schema（JSON）</span>
           <BaseTextarea
-            v-model="(form.configSchemaJson as string)"
+            v-model="form.configSchemaJson as string"
             :rows="6"
             placeholder='{"props": [{"key": "color", "label": "颜色", "type": "color", "default": "#1677ff"}]}'
           />
@@ -388,10 +442,30 @@ onMounted(() => {
 
         <div class="form-row">
           <span class="form-label inline">是否公共</span>
-          <BaseSwitch v-model="(form.isPublic as boolean)" />
+          <BaseSwitch v-model="form.isPublic as boolean" />
           <span class="hint">公共组件对所有租户可见</span>
         </div>
       </div>
+    </BaseModal>
+
+    <BaseModal
+      :visible="previewTarget !== null"
+      :title="previewTarget ? `预览 ${previewTarget.name}` : '预览'"
+      width="860px"
+      hide-footer
+      @update:visible="
+        (v) => {
+          if (!v) previewTarget = null;
+        }
+      "
+      @cancel="previewTarget = null"
+    >
+      <ModelPreviewer
+        v-if="previewTarget"
+        :key="previewTarget.url"
+        :url="previewTarget.url"
+        :asset-type="previewTarget.assetType"
+      />
     </BaseModal>
   </div>
 </template>
@@ -445,7 +519,9 @@ onMounted(() => {
   font-size: 13.5px;
   color: #4b5563;
   text-align: left;
-  transition: background 0.15s, color 0.15s;
+  transition:
+    background 0.15s,
+    color 0.15s;
 }
 .side-item:hover {
   background: #f4f7fb;
@@ -482,7 +558,9 @@ onMounted(() => {
   border: 1px solid #e8ecf3;
   border-radius: 12px;
   overflow: hidden;
-  transition: box-shadow 0.2s, transform 0.2s;
+  transition:
+    box-shadow 0.2s,
+    transform 0.2s;
 }
 .card:hover {
   box-shadow: 0 8px 22px rgba(16, 24, 40, 0.08);

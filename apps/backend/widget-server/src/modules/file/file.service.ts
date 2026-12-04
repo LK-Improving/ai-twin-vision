@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { In, IsNull, Repository, type QueryDeepPartialEntity } from 'typeorm';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
@@ -22,8 +22,8 @@ import type {
   CreateModelAssetDto,
   InitMultipartDto,
   ModelAssetQueryDto,
+  UpdateModelAssetDto,
 } from './dto/file.dto';
-import { PageQueryDto } from '../../common/dto/page-query.dto';
 
 /** 默认分片大小 5MB */
 const DEFAULT_CHUNK_SIZE = 5 * 1024 * 1024;
@@ -313,7 +313,7 @@ export class FileService {
 
   async paginateAssets(
     tenantId: string,
-    query: ModelAssetQueryDto & PageQueryDto,
+    query: ModelAssetQueryDto,
   ): Promise<PageResult<ModelAssetItem>> {
     const { page, limit, skip } = normalizePage(query);
     const qb = this.assetRepo
@@ -323,6 +323,17 @@ export class FileService {
 
     if (query.assetType) {
       qb.andWhere('asset.asset_type = :assetType', { assetType: query.assetType });
+    } else if (query.assetTypes) {
+      const types = Array.from(
+        new Set(
+          query.assetTypes
+            .split(',')
+            .map((item) => item.trim().toUpperCase())
+            .filter((item) => item.length > 0),
+        ),
+      );
+      if (types.length > 0)
+        qb.andWhere('asset.asset_type IN (:...assetTypes)', { assetTypes: types });
     }
     if (query.keyword) {
       qb.andWhere('asset.asset_name ILIKE :kw', { kw: `%${query.keyword}%` });
@@ -374,6 +385,131 @@ export class FileService {
     const asset = await this.assetRepo.findOne({ where: { id, tenantId } });
     if (!asset) throw new BizException(BizCode.FILE_NOT_FOUND);
     await this.assetRepo.softDelete({ id });
+  }
+
+  /**
+   * 补录已有资产的名称、缩略图、包围盒、面数、贴图数或 LOD。
+   * 用带租户和软删条件的部分 UPDATE，只写 dto 里明确出现的字段（含 0），
+   * 避免读改写把并发请求刚更新的列盖回去。空 dto 只读回。
+   */
+  async updateAsset(
+    tenantId: string,
+    id: string,
+    dto: UpdateModelAssetDto,
+  ): Promise<ModelAssetItem> {
+    const patch: {
+      assetName?: string;
+      thumbnail?: string;
+      lodLevels?: Record<string, string>;
+      boundingBox?: Record<string, unknown>;
+      polygonCount?: number;
+      textureCount?: number;
+      updatedAt?: Date;
+    } = {};
+    if (dto.assetName !== undefined) patch.assetName = dto.assetName;
+    if (dto.thumbnailUrl !== undefined) {
+      const thumbnailUrl = dto.thumbnailUrl.trim();
+      await this.assertOwnedPng(tenantId, thumbnailUrl);
+      patch.thumbnail = thumbnailUrl;
+    }
+    if (dto.lodLevels !== undefined) {
+      this.assertLodLevels(dto.lodLevels);
+      patch.lodLevels = dto.lodLevels;
+    }
+    if (dto.boundingBox !== undefined) {
+      const axes = ['x', 'y', 'z'] as const;
+      for (const axis of axes) {
+        if (!(dto.boundingBox.min[axis] <= dto.boundingBox.max[axis])) {
+          throw new BizException(BizCode.COMMON_PARAM_INVALID, '包围盒 min 不能大于 max');
+        }
+      }
+      patch.boundingBox = {
+        min: { ...dto.boundingBox.min },
+        max: { ...dto.boundingBox.max },
+      };
+    }
+    if (dto.polygonCount !== undefined) patch.polygonCount = dto.polygonCount;
+    if (dto.textureCount !== undefined) patch.textureCount = dto.textureCount;
+
+    if (Object.keys(patch).length > 0) {
+      patch.updatedAt = new Date();
+      const result = await this.assetRepo
+        .createQueryBuilder()
+        .update(ModelAssetEntity)
+        .set(patch as QueryDeepPartialEntity<ModelAssetEntity>)
+        .where('id = :id', { id })
+        .andWhere('tenant_id = :tenantId', { tenantId })
+        .andWhere('deleted_at IS NULL')
+        .execute();
+      if (!result.affected) throw new BizException(BizCode.FILE_NOT_FOUND);
+    }
+
+    const asset = await this.findActiveAsset(tenantId, id);
+    if (!asset) throw new BizException(BizCode.FILE_NOT_FOUND);
+    const file = await this.fileRepo.findOne({
+      where: { id: asset.fileId, tenantId, deletedAt: IsNull() },
+    });
+    return this.toAssetItem(asset, file);
+  }
+
+  /** 只命中当前租户且未软删的资产。 */
+  private async findActiveAsset(tenantId: string, id: string): Promise<ModelAssetEntity | null> {
+    return this.assetRepo
+      .createQueryBuilder('asset')
+      .where('asset.id = :id', { id })
+      .andWhere('asset.tenant_id = :tenantId', { tenantId })
+      .andWhere('asset.deleted_at IS NULL')
+      .getOne();
+  }
+
+  /** 缩略图必须来自本租户未删除的 PNG 上传记录，拒绝外链与路径穿越。 */
+  private async assertOwnedPng(tenantId: string, thumbnailUrl: string): Promise<void> {
+    const prefix = (process.env.UPLOAD_URL_PREFIX ?? '/static').replace(/\/+$/, '');
+    const value = thumbnailUrl.trim();
+    const invalid = new BizException(
+      BizCode.COMMON_PARAM_INVALID,
+      '缩略图必须是本租户已上传的 PNG',
+    );
+    if (!value.startsWith(`${prefix}/`) || /[?#\\]/.test(value) || value.includes('..')) {
+      throw invalid;
+    }
+    const rel = value.slice(prefix.length + 1);
+    const segments = rel.split('/');
+    if (
+      !rel.toLowerCase().endsWith('.png') ||
+      segments.some((segment) => segment.length === 0 || segment === '.' || segment === '..')
+    ) {
+      throw invalid;
+    }
+    const file = await this.fileRepo.findOne({
+      where: [
+        { tenantId, storagePath: rel, deletedAt: IsNull() },
+        { tenantId, storagePath: `uploads/${rel}`, deletedAt: IsNull() },
+      ],
+    });
+    const fileType = (file?.fileType ?? '').toLowerCase();
+    const fileName = (file?.fileName ?? '').toLowerCase();
+    if (!file || (!fileType.includes('png') && !fileName.endsWith('.png'))) {
+      throw invalid;
+    }
+  }
+
+  private assertLodLevels(levels: Record<string, string>): void {
+    const entries = Object.entries(levels);
+    if (entries.length > 12) {
+      throw new BizException(BizCode.COMMON_PARAM_INVALID, 'LOD 配置过多');
+    }
+    for (const [key, value] of entries) {
+      if (
+        !/^[A-Za-z0-9_-]{1,32}$/.test(key) ||
+        typeof value !== 'string' ||
+        value.length === 0 ||
+        value.length > 1000 ||
+        value.includes('..')
+      ) {
+        throw new BizException(BizCode.COMMON_PARAM_INVALID, 'LOD 配置不合法');
+      }
+    }
   }
 
   // ---------- 内部工具 ----------

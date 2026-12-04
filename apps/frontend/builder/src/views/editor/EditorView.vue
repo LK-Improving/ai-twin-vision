@@ -153,11 +153,15 @@ function onKeydown(e: KeyboardEvent): void {
     const step = e.shiftKey ? 10 : 1;
     const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
     const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+    const moved: string[] = [];
     for (const id of selectedIds.value) {
       const n = findNode(id);
-      if (n) store.moveNode(id, { x: n.rect.x + dx, y: n.rect.y + dy });
+      if (n && !n.locked) {
+        store.moveNode(id, { x: n.rect.x + dx, y: n.rect.y + dy });
+        moved.push(id);
+      }
     }
-    store.commitDrag(selectedIds.value.join(','));
+    if (moved.length) store.commitDrag(moved.join(','));
   }
 }
 

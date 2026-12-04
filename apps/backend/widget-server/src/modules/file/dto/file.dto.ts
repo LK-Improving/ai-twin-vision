@@ -9,11 +9,15 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
   Max,
   MaxLength,
   Min,
+  ValidateIf,
+  ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { PageQueryDto } from '../../../common/dto/page-query.dto';
 
 /** 分片上传初始化请求 */
 export class InitMultipartDto {
@@ -74,17 +78,22 @@ export class CompleteMultipartDto {
   totalChunks: number;
 }
 
-/** 模型资产查询 */
-export class ModelAssetQueryDto {
+/** 模型资产查询（分页/关键字继承 PageQueryDto） */
+export class ModelAssetQueryDto extends PageQueryDto {
   @ApiPropertyOptional({ description: '资产类型：GLTF/GLB/FBX/OBJ/TILES_3D' })
   @IsOptional()
   @IsString()
   assetType?: string;
 
-  @ApiPropertyOptional({ description: '关键字' })
+  @ApiPropertyOptional({
+    description:
+      '逗号分隔的资产类型白名单，如 GLB,GLTF,FBX,OBJ；与 assetType 同时存在时以 assetType 为准',
+  })
   @IsOptional()
   @IsString()
-  keyword?: string;
+  @MaxLength(120)
+  @Matches(/^[A-Za-z0-9_]{1,10}(,[A-Za-z0-9_]{1,10})*$/, { message: 'assetTypes 格式不合法' })
+  assetTypes?: string;
 }
 
 /** 登记模型资产 */
@@ -147,4 +156,84 @@ export class CreateModelAssetDto {
   @IsOptional()
   @IsJSON()
   rawMeta?: string;
+}
+
+/** 包围盒三维点；坐标允许 0 与负数 */
+export class ModelAssetVectorDto {
+  @ApiProperty()
+  @IsNumber()
+  x!: number;
+
+  @ApiProperty()
+  @IsNumber()
+  y!: number;
+
+  @ApiProperty()
+  @IsNumber()
+  z!: number;
+}
+
+/** 模型包围盒 */
+export class ModelAssetBoundingBoxDto {
+  @ApiProperty({ type: ModelAssetVectorDto })
+  @ValidateNested()
+  @Type(() => ModelAssetVectorDto)
+  min!: ModelAssetVectorDto;
+
+  @ApiProperty({ type: ModelAssetVectorDto })
+  @ValidateNested()
+  @Type(() => ModelAssetVectorDto)
+  max!: ModelAssetVectorDto;
+}
+
+/**
+ * PATCH /api/v1/files/model-assets/:id。
+ * 每个字段都可省略；计数允许 0，省略与 0 不能混成「未传」。
+ */
+export class UpdateModelAssetDto {
+  @ApiPropertyOptional({ description: '资产名称' })
+  @ValidateIf((_, value) => value !== undefined)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
+  assetName?: string;
+
+  @ApiPropertyOptional({ description: '缩略图地址，必须是本租户已上传 PNG 的 /static 路径' })
+  @ValidateIf((_, value) => value !== undefined)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(255)
+  thumbnailUrl?: string;
+
+  @ApiPropertyOptional({
+    description: 'LOD 层级配置',
+    type: 'object',
+    additionalProperties: { type: 'string' },
+  })
+  @ValidateIf((_, value) => value !== undefined)
+  @IsObject()
+  lodLevels?: Record<string, string>;
+
+  @ApiPropertyOptional({ description: '包围盒', type: ModelAssetBoundingBoxDto })
+  @ValidateIf((_, value) => value !== undefined)
+  @IsObject()
+  @ValidateNested()
+  @Type(() => ModelAssetBoundingBoxDto)
+  boundingBox?: ModelAssetBoundingBoxDto;
+
+  @ApiPropertyOptional({ description: '面数，允许 0' })
+  @ValidateIf((_, value) => value !== undefined)
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(2_147_483_647)
+  polygonCount?: number;
+
+  @ApiPropertyOptional({ description: '贴图数，允许 0' })
+  @ValidateIf((_, value) => value !== undefined)
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(2_147_483_647)
+  textureCount?: number;
 }

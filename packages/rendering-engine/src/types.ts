@@ -1,6 +1,7 @@
 import type * as THREE from 'three';
 import type { SceneComponentInstance, CameraView, Cartographic, PerfStats } from '@dt/shared-types';
 import type { PickResult } from './core/twin-viewer';
+import type { ModelBounds } from './three/framing';
 
 /** 实体归属引擎 */
 export type EngineName = 'CESIUM' | 'THREE';
@@ -34,6 +35,29 @@ export interface TwinEntity {
   effectId?: string;
   /** LOD 切换进行中标记，避免并发重复加载 */
   swapping?: boolean;
+  /** MODEL_3D 加载状态。占位和加载中都不会发 entity-ready */
+  modelStatus?: ModelEntityStatus;
+  /** 最近一次失败原因 */
+  modelError?: string;
+  /** 正在加载的地址，用于同 URL 原位更新时不重开请求 */
+  pendingUrl?: string;
+  modelTriangles?: number;
+  modelTextureCount?: number;
+  modelAnimations?: string[];
+}
+
+/** 三维模型在引擎内的可见状态 */
+export type ModelEntityStatus = 'placeholder' | 'loading' | 'ready' | 'error';
+
+/** 属性面板和编辑器查询用的模型快照 */
+export interface ModelEntityState {
+  status: ModelEntityStatus;
+  url?: string;
+  reason?: string;
+  box?: ModelBounds;
+  triangles?: number;
+  textureCount?: number;
+  animations?: string[];
 }
 
 /** 高亮选项 */
@@ -60,6 +84,27 @@ export interface TwinEventMap {
   stats: PerfStats;
   degrade: { reason: string; level: string; detail: 'HIGH' | 'MEDIUM' | 'LOW' | 'HIDDEN' };
   error: { message: string; error?: unknown };
+  /** 加载、占位、就绪、失败都会发。聚焦不要听这个事件 */
+  'entity-state': {
+    id: string;
+    status: ModelEntityStatus;
+    url?: string;
+    reason?: string;
+  };
+  /**
+   * 真实模型已挂到场景且包围盒按实例变换测完。
+   * box 是 ENU 世界坐标（米），center 可以偏离对象原点。
+   */
+  'entity-ready': {
+    id: string;
+    url: string;
+    box: ModelBounds;
+    triangles: number;
+    textureCount: number;
+    animations: string[];
+  };
+  /** 加载失败。此时场景里是占位体，不会再发 entity-ready */
+  'entity-error': { id: string; url?: string; reason: string };
 }
 
 /** 角度转弧度辅助（多用于欧拉角） */

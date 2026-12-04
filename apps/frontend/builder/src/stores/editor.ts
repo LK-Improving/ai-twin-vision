@@ -31,7 +31,7 @@ import {
 } from '@dt/shared-types';
 import { getWidget } from '@dt/widgets';
 import { useUndoRedo } from '@/composables/useUndoRedo';
-import { deepClone, deepMerge, uid } from '@/views/editor/utils/object';
+import { deepClone, deepMerge, newUuid, uid } from '@/views/editor/utils/object';
 import { http } from '@/services/request';
 import * as sceneApi from '@/services/api/scene';
 import { useToast } from '@/composables/useToast';
@@ -52,15 +52,6 @@ import {
   type CollabStatus,
   type CollabTransport,
 } from '@/services/collab';
-
-/** 模型资产项（后端 /model-assets 返回，结构以实际接口为准，这里仅声明用到的字段） */
-export interface ModelAssetItem {
-  id: string;
-  name: string;
-  url: string;
-  type?: string;
-  thumbnailUrl?: string;
-}
 
 /** 右侧属性面板 Tab */
 export type RightTab = 'prop' | 'data' | 'event' | 'style';
@@ -107,6 +98,24 @@ export const useEditorStore = defineStore('editor', () => {
 
   /** 三维实体实例列表 */
   const components = ref<SceneComponentInstance[]>([]);
+  /** 仅本地新建或换模时请求画布聚焦，不写入场景或撤销快照。 */
+  const pendingModelFocusId = ref<string | null>(null);
+  /** 递增后画布立刻尝试对焦；模型未就绪则保留 pending，等 entity-ready。 */
+  const modelFocusToken = ref(0);
+  /** 画布消费的贴地请求。真正写回走 updateComponent，保留撤销。 */
+  const modelSnapToken = ref(0);
+  const modelSnapTarget = ref<string | null>(null);
+  /** 画布消费的重新加载请求。同 URL 原位更新不会重新加载，所以要拆掉再挂。 */
+  const modelRetryToken = ref(0);
+  const modelRetryTarget = ref<string | null>(null);
+  const modelRuntime = ref<
+    Record<string, { status: string; url?: string; reason?: string; animations?: string[] }>
+  >({});
+  /**
+   * 归层已经改了内存，但还没写回服务端。
+   * 不进入撤销栈，也不把刚打开的历史场景标成用户改动；保存成功后清掉。
+   */
+  const layerNormalizationPending = ref(false);
 
   /** 2D 大屏节点树 + 事件 + 变量 */
   const page = ref<PageSchema>(deepClone(EMPTY_PAGE_SCHEMA));
@@ -120,8 +129,6 @@ export const useEditorStore = defineStore('editor', () => {
   const componentDetails = ref<Record<string, ComponentDetail>>({});
   /** 数据源列表（GET /data-sources） */
   const dataSources = ref<DataSourceItem[]>([]);
-  /** 模型资产（GET /model-assets） */
-  const modelAssets = ref<ModelAssetItem[]>([]);
 
   /** 性能状态栏数据（由引擎 stats 事件写入） */
   const perfStats = ref<PerfStats>({
@@ -427,6 +434,100 @@ export const useEditorStore = defineStore('editor', () => {
     return out;
   }
 
+  /**
+   * 稳定默认 DOM 层。已有 DOM 层时用 sortOrder 最小的那个（与 AI 落库的「第一个 DOM 图层」一致）；
+   * 一个都没有时补 `layer-ui`，该 id 已被非 DOM 层占用则依次用 `layer-dom` / `layer-dom-default`。
+   * 只改图层列表，不写协同、不入撤销栈。
+   */
+  function ensureDefaultDomLayer(): SceneLayer {
+    if (!Array.isArray(engineConfig.value.layers)) {
+      engineConfig.value.layers = [];
+    }
+    const existing = engineConfig.value.layers
+      .filter((layer) => layer.engine === 'DOM')
+      .slice()
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.id.localeCompare(b.id));
+    if (existing.length > 0) return existing[0];
+    const used = new Set(engineConfig.value.layers.map((layer) => layer.id));
+    let id: string | undefined = (['layer-ui', 'layer-dom'] as const).find(
+      (candidate) => !used.has(candidate),
+    );
+    if (!id) {
+      for (let index = 2; index < 1000; index += 1) {
+        const candidate = `layer-dom-${index}`;
+        if (!used.has(candidate)) {
+          id = candidate;
+          break;
+        }
+      }
+    }
+    id ??= `layer-dom-${used.size + 1}`;
+    const sortOrder =
+      engineConfig.value.layers.reduce((max, layer) => Math.max(max, layer.sortOrder), -1) + 1;
+    const layer: SceneLayer = {
+      id,
+      name: '大屏面板',
+      visible: true,
+      sortOrder,
+      engine: 'DOM',
+    };
+    engineConfig.value.layers.push(layer);
+    return layer;
+  }
+
+  /**
+   * 递归把缺失、或未指向任何 DOM 图层的 2D 节点归入默认 DOM 层。
+   * 有效的自定义 DOM 归属保持不变。就地修正，不产生 Yjs 补丁，也不推撤销记录。
+   * 返回值表示图层或节点是否发生了变化，供保存/发布决定要不要落库。
+   */
+  function normalizeWidgetLayerOwnership(): boolean {
+    const hadDom = engineConfig.value.layers?.some((layer) => layer.engine === 'DOM') ?? false;
+    const fallback = ensureDefaultDomLayer();
+    const domIds = new Set(
+      engineConfig.value.layers.filter((layer) => layer.engine === 'DOM').map((layer) => layer.id),
+    );
+    let changed = !hadDom;
+    const walk = (list: WidgetNode[]): void => {
+      for (const node of list) {
+        if (!node.layerId || !domIds.has(node.layerId)) {
+          node.layerId = fallback.id;
+          changed = true;
+        }
+        if (node.children?.length) walk(node.children);
+      }
+    };
+    walk(page.value.nodes);
+    if (changed) layerNormalizationPending.value = true;
+    return changed;
+  }
+
+  function findParentNode(
+    list: WidgetNode[],
+    id: string,
+    parent: WidgetNode | null = null,
+  ): WidgetNode | null | undefined {
+    for (const node of list) {
+      if (node.id === id) return parent;
+      if (node.children?.length) {
+        const found = findParentNode(node.children, id, node);
+        if (found !== undefined) return found;
+      }
+    }
+    return undefined;
+  }
+
+  function orderWidgetNodes(nodes: WidgetNode[], order: Map<string, number>): WidgetNode[] {
+    const ranked = nodes
+      .filter((node) => order.has(node.id))
+      .sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+    const rest = nodes.filter((node) => !order.has(node.id));
+    const next = [...ranked, ...rest];
+    next.forEach((node, index) => {
+      if (order.has(node.id)) node.rect.zIndex = index + 1;
+    });
+    return next;
+  }
+
   // -------------------------------------------------------------- 加载/保存
   async function loadScene(id: string): Promise<void> {
     sceneId.value = id;
@@ -445,13 +546,23 @@ export const useEditorStore = defineStore('editor', () => {
         page.value = deepClone({
           ...EMPTY_PAGE_SCHEMA,
           nodes: deepClone(detail.layout?.nodes ?? []),
+          events: deepClone(detail.layout?.events ?? []),
+          variables: deepClone(detail.layout?.variables ?? []),
         });
       }
-      // 初次进入：历史栈基线重置为当前快照
+      if (!Array.isArray(engineConfig.value.layers)) {
+        engineConfig.value.layers = [];
+      }
+      // 旧「隐藏地球」预设只关了 globeShow。纯三维要落到 cesium.enabled，且不能因此产生撤销记录。
+      if (engineConfig.value.cesium.scene?.globeShow === false) {
+        engineConfig.value.cesium.enabled = false;
+      }
+      // 归层写进基线，打开历史场景不会凭空多出一条可撤销记录，也不会打协同补丁
+      normalizeWidgetLayerOwnership();
       history.reset(makeSnapshot());
       dirty.value = false;
       selectedIds.value = [];
-      await Promise.all([loadComponentCatalog(), loadDataSources(), loadModelAssets()]);
+      await Promise.all([loadComponentCatalog(), loadDataSources()]);
     } catch (err) {
       toast.error('场景加载失败');
       // 加载失败也要给出可编辑的默认环境，避免白屏
@@ -463,6 +574,7 @@ export const useEditorStore = defineStore('editor', () => {
 
   async function save(): Promise<boolean> {
     if (!sceneId.value) return false;
+    normalizeWidgetLayerOwnership();
     saving.value = true;
     try {
       const body: UpdateSceneRequest = {
@@ -480,6 +592,7 @@ export const useEditorStore = defineStore('editor', () => {
       const updated = await sceneApi.updateSceneApi(sceneId.value, fullBody);
       sceneDetail.value = updated;
       dirty.value = false;
+      layerNormalizationPending.value = false;
       toast.success('已保存');
       return true;
     } catch (err) {
@@ -494,8 +607,12 @@ export const useEditorStore = defineStore('editor', () => {
     if (!sceneId.value) return false;
     publishing.value = true;
     try {
-      // 发布前先确保最新数据已落库
-      if (dirty.value) await save();
+      // 先归层再看待写入标记。保存失败则不发布，避免把缺 layerId 的旧布局发出去
+      normalizeWidgetLayerOwnership();
+      if (dirty.value || layerNormalizationPending.value) {
+        const saved = await save();
+        if (!saved) return false;
+      }
       const res = await sceneApi.publishSceneApi(sceneId.value, { changeLog });
       // 令牌首次发布时生成、之后不变，用于 /screen/:token 公开访问
       publishToken.value = res.publishToken ?? null;
@@ -529,17 +646,6 @@ export const useEditorStore = defineStore('editor', () => {
       dataSources.value = res.dataList ?? [];
     } catch {
       dataSources.value = [];
-    }
-  }
-
-  async function loadModelAssets(): Promise<void> {
-    try {
-      const res = await http.get<ModelAssetItem[]>('/model-assets');
-      modelAssets.value = Array.isArray(res)
-        ? res
-        : ((res as PageResult<ModelAssetItem>)?.dataList ?? []);
-    } catch {
-      modelAssets.value = [];
     }
   }
 
@@ -582,7 +688,7 @@ export const useEditorStore = defineStore('editor', () => {
       props: deepClone(def?.defaultProps ?? {}),
       visible: true,
       locked: false,
-      layerId: 'layer-ui',
+      layerId: ensureDefaultDomLayer().id,
     };
     page.value.nodes.push(node);
     selectNodes([node.id]);
@@ -594,7 +700,7 @@ export const useEditorStore = defineStore('editor', () => {
     const type: string = item?.componentType ?? ComponentType.MODEL_3D;
     const view = engineConfig.value.cesium.initialView;
     const inst: SceneComponentInstance = {
-      id: uid('c'),
+      id: newUuid(),
       sceneId: sceneId.value,
       componentId,
       componentType: type,
@@ -604,6 +710,9 @@ export const useEditorStore = defineStore('editor', () => {
         transform ??
         ({
           cartographic: { longitude: view.longitude, latitude: view.latitude, height: 0 },
+          // 渲染内核只在实例未声明旋转时自动做 Y-up→Z-up；新实例显式写 90°，
+          // 同时避免与既有 AI 场景（rotation.x=90）叠成 180°。
+          ...(type === ComponentType.MODEL_3D ? { rotation: { x: 90, y: 0, z: 0 } } : {}),
         } as Transform),
       // 按渲染引擎归属图层：Three 类（精细模型/粒子）→「精细模型」，Cesium 类（POI/3D Tiles/路径）→「GIS 图层」。
       // 此前按「是否启用 Cesium」判断，会把 MODEL_3D 也塞进 GIS 图层，图层树归类不准。
@@ -614,6 +723,16 @@ export const useEditorStore = defineStore('editor', () => {
       visible: true,
       locked: false,
     };
+    if (type === ComponentType.MODEL_3D) {
+      const earthOn =
+        engineConfig.value.cesium.enabled !== false &&
+        engineConfig.value.cesium.scene?.globeShow !== false;
+      if (!earthOn) {
+        engineConfig.value.cesium.enabled = false;
+        if (engineConfig.value.threejs.enabled === false) engineConfig.value.threejs.enabled = true;
+      }
+      pendingModelFocusId.value = inst.id;
+    }
     components.value.push(inst);
     selectNodes([inst.id]);
     commit('add-3d');
@@ -623,6 +742,7 @@ export const useEditorStore = defineStore('editor', () => {
   function updateNode(id: string, patch: Partial<WidgetNode>, mergeKey?: string): void {
     const node = findNode(page.value.nodes, id);
     if (!node) return;
+    if (node.locked && patch.rect) return;
     if (collabSession && !collabCanEdit.value) {
       notifyReadOnlyOnce();
       return;
@@ -653,19 +773,48 @@ export const useEditorStore = defineStore('editor', () => {
   }
 
   function removeNodes(ids: string[]): void {
-    if (ids.length === 0) return;
-    const dead = new Set(ids);
+    const unlocked = ids.filter((id) => {
+      const node = findNode(page.value.nodes, id);
+      if (node) return !node.locked;
+      const comp = components.value.find((item) => item.id === id);
+      return !comp?.locked;
+    });
+    if (unlocked.length === 0) return;
+    const dead = new Set(unlocked);
     page.value.nodes = filterNodes(page.value.nodes, dead);
     components.value = components.value.filter((c) => !dead.has(c.id));
     // 清理引用了被删节点的事件绑定与动作
     page.value.events = page.value.events.filter(
       (e) => !dead.has(e.sourceId) && !e.actions.some((a) => dead.has(a.targetId ?? '')),
     );
-    selectedIds.value = selectedIds.value.filter((id) => !dead.has(id));
+    selectNodes(
+      selectedIds.value.filter(
+        (id) => findNode(page.value.nodes, id) || components.value.some((c) => c.id === id),
+      ),
+    );
     commit('remove');
   }
 
   function duplicateNode(id: string): void {
+    const component = components.value.find((item) => item.id === id);
+    if (component) {
+      const clone = deepClone(component);
+      clone.id = newUuid();
+      clone.sortOrder = components.value.length;
+      if (clone.position.position) {
+        clone.position.position = { ...clone.position.position, x: clone.position.position.x + 2 };
+      } else if (clone.position.cartographic) {
+        clone.position.cartographic = {
+          ...clone.position.cartographic,
+          longitude: clone.position.cartographic.longitude + 0.0002,
+        };
+      }
+      components.value.push(clone);
+      if (clone.componentType === ComponentType.MODEL_3D) pendingModelFocusId.value = clone.id;
+      selectNodes([clone.id]);
+      commit('duplicate');
+      return;
+    }
     const node = findNode(page.value.nodes, id);
     if (!node) return;
     const clone = deepClone(node);
@@ -681,7 +830,7 @@ export const useEditorStore = defineStore('editor', () => {
   /** 拖动/缩放/旋转过程中更新矩形（不进栈，松手时由 commitDrag 入栈并同步协同） */
   function moveNode(id: string, rect: Partial<WidgetRect>): void {
     const node = findNode(page.value.nodes, id);
-    if (!node) return;
+    if (!node || node.locked) return;
     if (collabSession && !collabCanEdit.value) {
       notifyReadOnlyOnce();
       return;
@@ -701,6 +850,8 @@ export const useEditorStore = defineStore('editor', () => {
   ): void {
     const c = components.value.find((x) => x.id === id);
     if (!c) return;
+    // 锁定只拦位置/变换写入，名称、可见性等仍可通过属性面板调整。
+    if (c.locked && patch.position) return;
     if (collabSession && !collabCanEdit.value) {
       notifyReadOnlyOnce();
       return;
@@ -726,14 +877,40 @@ export const useEditorStore = defineStore('editor', () => {
     commit(mergeKey ?? `comp:${id}`);
   }
 
-  /** 重新排布同层节点顺序（orderedIds 为新的从底到顶顺序） */
+  /**
+   * 重新排布同层节点顺序（orderedIds 为新的从底到顶顺序）。
+   * 2D 会同时改数组顺序和 zIndex，嵌套节点只重排同一父节点下的兄弟。
+   */
   function reorderLayer(layerId: string, orderedIds: string[]): void {
-    orderedIds.forEach((cid, i) => {
-      const c = components.value.find((x) => x.id === cid);
-      if (c) c.sortOrder = i;
-      const n = findNode(page.value.nodes, cid);
-      if (n && n.layerId === layerId) n.rect.zIndex = i + 1;
-    });
+    const layer = engineConfig.value.layers.find((item) => item.id === layerId);
+    if (!layer || orderedIds.length === 0) return;
+    if (layer.engine === 'DOM') {
+      const order = new Map(orderedIds.map((id, index) => [id, index]));
+      const parent = findParentNode(page.value.nodes, orderedIds[0]);
+      if (
+        parent?.children &&
+        orderedIds.every((id) => parent.children!.some((child) => child.id === id))
+      ) {
+        parent.children = orderWidgetNodes(parent.children, order);
+      } else {
+        const ranked = page.value.nodes
+          .filter((node) => node.layerId === layerId && order.has(node.id))
+          .sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+        ranked.forEach((node, index) => {
+          node.rect.zIndex = index + 1;
+        });
+        let cursor = 0;
+        page.value.nodes = page.value.nodes.map((node) => {
+          if (node.layerId === layerId && order.has(node.id)) return ranked[cursor++];
+          return node;
+        });
+      }
+    } else {
+      orderedIds.forEach((cid, index) => {
+        const component = components.value.find((item) => item.id === cid);
+        if (component && component.layerId === layerId) component.sortOrder = index;
+      });
+    }
     commit('reorder');
   }
 
@@ -751,7 +928,8 @@ export const useEditorStore = defineStore('editor', () => {
         return;
       }
       const prev = collabSession ? deepClone(comp) : undefined;
-      comp.visible = !comp.visible;
+      // 缺省 visible 按「可见」处理（历史数据），否则首次点击只是把 undefined 变 true。
+      comp.visible = comp.visible === false;
       if (collabSession) {
         const changed = collabSession.applyLocalPatch(
           '3D',
@@ -775,7 +953,7 @@ export const useEditorStore = defineStore('editor', () => {
         return;
       }
       const prev = collabSession ? deepClone(node) : undefined;
-      node.visible = !node.visible;
+      node.visible = node.visible === false;
       if (collabSession) {
         const changed = collabSession.applyLocalPatch(
           '2D',
@@ -1054,25 +1232,68 @@ export const useEditorStore = defineStore('editor', () => {
   }
 
   // -------------------------------------------------------------- 地球 / 空白画布
-  /** 是否显示三维地球（底图/星空/大气）。关闭即「空白画布」。 */
+  /**
+   * 地球开关对应引擎启用状态。旧数据只把 globeShow 设为 false 时也视为关闭，
+   * 这样顶栏不会在「地球已藏但 Cesium 仍在跑」时显示为开启。
+   */
   const globeEnabled = computed<boolean>(
-    () => engineConfig.value.cesium.scene?.globeShow !== false,
+    () =>
+      engineConfig.value.cesium.enabled !== false &&
+      engineConfig.value.cesium.scene?.globeShow !== false,
   );
 
   /**
-   * 切换三维地球。关闭时连星空盒/太阳/月亮一起关，
-   * 否则画布上仍会残留星空，做不到真正的空白。
-   * 影像图层配置**不动**，所以再打开时地球会带着原底图回来。
+   * 切换三维地球。关闭时停用 Cesium 并保留影像底图；开启时恢复原底图。
+   * 启用模式变化由画布重建 Viewer，普通配置仍走 applyConfig。
    */
   function setGlobeEnabled(enabled: boolean): void {
-    const scene = engineConfig.value.cesium.scene ?? {};
+    const scene = { ...(engineConfig.value.cesium.scene ?? {}) };
     scene.globeShow = enabled;
     scene.skyAtmosphere = enabled;
     scene.skyBox = enabled;
     scene.sun = enabled;
     scene.moon = enabled;
     engineConfig.value.cesium.scene = scene;
+    engineConfig.value.cesium.enabled = enabled;
+    if (!enabled && engineConfig.value.threejs.enabled === false) {
+      engineConfig.value.threejs.enabled = true;
+    }
     commit(`globe:${enabled}`);
+  }
+
+  function setModelRuntime(
+    id: string,
+    patch: { status: string; url?: string; reason?: string; animations?: string[] },
+  ): void {
+    modelRuntime.value = {
+      ...modelRuntime.value,
+      [id]: { ...modelRuntime.value[id], ...patch },
+    };
+  }
+
+  function clearModelRuntime(id?: string): void {
+    if (!id) {
+      modelRuntime.value = {};
+      return;
+    }
+    const next = { ...modelRuntime.value };
+    delete next[id];
+    modelRuntime.value = next;
+  }
+
+  function requestModelFocus(id: string): void {
+    pendingModelFocusId.value = id;
+    modelFocusToken.value += 1;
+  }
+
+  function requestModelSnap(id: string): void {
+    modelSnapTarget.value = id;
+    modelSnapToken.value += 1;
+  }
+
+  function retryModel(id: string): void {
+    modelRetryTarget.value = id;
+    modelRetryToken.value += 1;
   }
 
   /** 取当前相机视角写入引擎配置（属性面板「取当前视角」按钮调用） */
@@ -1203,12 +1424,18 @@ export const useEditorStore = defineStore('editor', () => {
     autoSaveEnabled,
     engineConfig,
     components,
+    pendingModelFocusId,
+    modelFocusToken,
+    modelSnapToken,
+    modelSnapTarget,
+    modelRetryToken,
+    modelRetryTarget,
+    modelRuntime,
     page,
     layers,
     componentCatalog,
     componentDetails,
     dataSources,
-    modelAssets,
     perfStats,
     currentCamera,
     // 选中
@@ -1229,6 +1456,11 @@ export const useEditorStore = defineStore('editor', () => {
     setTheme,
     globeEnabled,
     setGlobeEnabled,
+    setModelRuntime,
+    clearModelRuntime,
+    requestModelFocus,
+    requestModelSnap,
+    retryModel,
     // 协同
     collabStatus,
     collabCanEdit,
@@ -1245,7 +1477,6 @@ export const useEditorStore = defineStore('editor', () => {
     publish,
     loadComponentCatalog,
     loadDataSources,
-    loadModelAssets,
     getComponentItem,
     ensureComponentDetail,
     addWidget,

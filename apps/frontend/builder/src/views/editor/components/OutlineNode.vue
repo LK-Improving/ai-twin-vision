@@ -3,7 +3,7 @@
  * 图层树节点（支持递归渲染容器类组件的子节点）。
  * 通过文件名自引用实现递归。事件均携带节点 id，由父级 OutlineTreePanel 统一处理。
  */
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import IconBase from '@/components/ui/IconBase.vue';
 import BaseInput from '@/components/ui/BaseInput.vue';
 
@@ -19,7 +19,9 @@ interface OutlineItem {
 
 const props = defineProps<{
   item: OutlineItem;
-  selected: boolean;
+  selectedIds: string[];
+  collapsedIds: string[];
+  forceOpen: boolean;
   editingId: string | null;
   editingValue: string;
 }>();
@@ -28,10 +30,14 @@ const emit = defineEmits<{
   select: [id: string, e: MouseEvent];
   toggleVisible: [id: string];
   toggleLock: [id: string];
+  toggleExpand: [id: string];
   context: [id: string, e: MouseEvent];
   dragstart: [id: string, e: DragEvent];
   commitRename: [id: string, value: string];
 }>();
+
+const selected = computed(() => props.selectedIds.includes(props.item.id));
+const open = computed(() => props.forceOpen || !props.collapsedIds.includes(props.item.id));
 
 const renameVal = ref('');
 watch(
@@ -58,6 +64,16 @@ function commit(): void {
       @contextmenu="emit('context', item.id, $event)"
       @dragstart="emit('dragstart', item.id, $event)"
     >
+      <button
+        v-if="item.children?.length"
+        type="button"
+        class="expand-btn"
+        :aria-expanded="open"
+        :aria-label="open ? '折叠子节点' : '展开子节点'"
+        @click.stop="emit('toggleExpand', item.id)"
+      >
+        {{ open ? '▾' : '▸' }}
+      </button>
       <IconBase name="panel" :size="14" class="item-icon" />
       <BaseInput
         v-if="editingId === item.id"
@@ -84,17 +100,20 @@ function commit(): void {
       </span>
     </div>
 
-    <div v-if="item.children?.length" class="tree-children">
+    <div v-if="open && item.children?.length" class="tree-children">
       <OutlineNode
         v-for="child in item.children"
         :key="child.id"
         :item="child"
-        :selected="selected && selected"
+        :selected-ids="selectedIds"
+        :collapsed-ids="collapsedIds"
+        :force-open="forceOpen"
         :editing-id="editingId"
         :editing-value="editingValue"
         @select="(id, e) => emit('select', id, e)"
         @toggle-visible="(id) => emit('toggleVisible', id)"
         @toggle-lock="(id) => emit('toggleLock', id)"
+        @toggle-expand="(id) => emit('toggleExpand', id)"
         @context="(id, e) => emit('context', id, e)"
         @dragstart="(id, e) => emit('dragstart', id, e)"
         @commit-rename="(id, v) => emit('commitRename', id, v)"
@@ -123,6 +142,16 @@ function commit(): void {
 }
 .tree-row.locked {
   opacity: 0.6;
+}
+.expand-btn {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #868e96;
+  cursor: pointer;
+  flex-shrink: 0;
 }
 .item-icon {
   color: #0ca678;

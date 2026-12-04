@@ -11,7 +11,7 @@ import { ComponentType, DEFAULT_LOD_CONFIG } from '@dt/shared-types';
 
 import { EventBus } from './event-bus';
 import { EntityManager } from './entity-manager';
-import type { TwinEntity, HighlightOptions } from '../types';
+import type { ModelEntityState, TwinEntity, HighlightOptions } from '../types';
 
 import { CesiumEngine } from '../cesium/cesium-engine';
 import type { IonEndpointResolver } from '../cesium/imagery';
@@ -28,6 +28,18 @@ import { RoamController } from '../interaction/roam';
 import { PerformanceMonitor } from '../perf/monitor';
 
 import { degToRad, normalizeScale } from '../utils/is';
+import {
+  boundsFromBox,
+  DEFAULT_VERTICAL_FOV,
+  focusDistance,
+  groundSnapOf,
+  isLegacyYUpRotation,
+  resolveObjectFocus,
+  toVerticalFov,
+  wrapYUpForEnu,
+} from '../three/framing';
+import { explainModelError } from '../three/model-error';
+import type { ModelMetrics } from '../three/model-metrics';
 
 /** TwinViewer 构造选项（对外签名不可改） */
 export interface TwinViewerOptions {
@@ -58,7 +70,10 @@ export type TwinEventName =
   | 'poi-updated'
   | 'stats'
   | 'degrade'
-  | 'error';
+  | 'error'
+  | 'entity-state'
+  | 'entity-ready'
+  | 'entity-error';
 
 /** 拾取结果（与 index.ts 中导出保持一致） */
 export interface PickResult {
@@ -125,6 +140,9 @@ export class TwinViewer {
   /** 绑定 POI 父模型上次同步时的世界矩阵签名，父模型未移动时跳过同步 */
   private readonly parentMatrixSigs = new Map<string, string>();
   private highlightedId: string | undefined;
+  /** 模型加载代次。换源、删除、销毁都会递增，晚到的 load 不得挂回场景 */
+  private readonly modelGen = new Map<string, number>();
+  private destroyed = false;
 
   static async create(options: TwinViewerOptions): Promise<TwinViewer> {
     const viewer = new TwinViewer(options);
@@ -163,6 +181,7 @@ export class TwinViewer {
         this.threeEngine = new ThreeEngine({
           container: this.container,
           config: this.config.threejs,
+          standalone: !this.cesiumEngine,
         });
         this.modelLoader = new ModelLoader({ renderer: this.threeEngine.renderer });
         // 双引擎融合要求 Cesium 已就绪；若 Cesium 关闭则微观场景无地理锚定，跳过相机同步
@@ -187,13 +206,13 @@ export class TwinViewer {
         onDegrade: (reason) => this.handleDegrade(reason),
       });
 
-      // 统一拾取
-      if (this.cesiumEngine?.viewer && this.threeEngine) {
+      // 统一拾取。纯三维没有 Cesium，仍然要能点选模型。
+      if (this.threeEngine) {
         this.picker = new Picker({
           container: this.container,
           threeScene: this.threeEngine.scene,
           threeCamera: this.threeEngine.camera,
-          cesiumViewer: this.cesiumEngine.viewer,
+          cesiumViewer: this.cesiumEngine?.viewer,
           readonly: this.options.readonly,
           hasHoverListener: () => this.bus.listenerCount('hover') > 0,
           getEntityIdByObject: (obj) => this.findEntityRootId(obj),
@@ -253,7 +272,7 @@ export class TwinViewer {
       // 性能监控与相机变化事件
       if (this.monitor) this.monitor.tick(dt);
       this.cameraAccum += dt;
-      if (this.cameraAccum >= 0.1 && this.cesiumEngine?.viewer) {
+      if (this.cameraAccum >= 0.1 && (this.cesiumEngine?.viewer || this.threeEngine?.hasOrbit)) {
         this.cameraAccum = 0;
         this.bus.emit('camera-change', this.getCameraView());
       }
@@ -283,7 +302,9 @@ export class TwinViewer {
     try {
       switch (type) {
         case ComponentType.MODEL_3D:
-          await this.addModelEntity(entity);
+          // 先登记，换源/删除才能在 await 期间把这次加载标成过期
+          this.entityManager.register(entity);
+          await this.loadModelEntity(entity);
           break;
         case ComponentType.TILES_3D:
           await this.addTilesEntity(entity);
@@ -308,6 +329,8 @@ export class TwinViewer {
           }
           return;
       }
+      if (this.destroyed) return;
+      if (type === ComponentType.MODEL_3D && !this.entityManager.has(entity.id)) return;
       this.entityManager.register(entity);
       this.applyEntityVisibility(entity);
       // 模型就位后立刻纠正挂在其上的 POI（POI 可能先于模型被添加）
@@ -318,45 +341,122 @@ export class TwinViewer {
     }
   }
 
-  private async addModelEntity(entity: TwinEntity): Promise<void> {
+  private resolveModelUrl(instance: SceneComponentInstance): string {
+    const cfg = instance.componentConfig;
+    const lod = cfg.lodLevels as Record<string, string> | undefined;
+    if (lod && (lod.HIGH || lod.MEDIUM)) return lod.HIGH || lod.MEDIUM || '';
+    const single = cfg.modelUrl ?? cfg.url;
+    return typeof single === 'string' ? single : '';
+  }
+
+  private bumpModelGen(id: string): number {
+    const next = (this.modelGen.get(id) ?? 0) + 1;
+    this.modelGen.set(id, next);
+    return next;
+  }
+
+  private isCurrentModel(id: string, gen: number): boolean {
+    return !this.destroyed && this.modelGen.get(id) === gen;
+  }
+
+  private emitModelState(
+    entity: TwinEntity,
+    status: NonNullable<TwinEntity['modelStatus']>,
+    url?: string,
+    reason?: string,
+  ): void {
+    entity.modelStatus = status;
+    entity.modelError = reason;
+    this.bus.emit('entity-state', { id: entity.id, status, url, reason });
+  }
+
+  /**
+   * 加载或替换 MODEL_3D。同一次调用结束前如果代次变了，只归还引用，不挂场景。
+   * 缺少地址或失败时放占位体，并且不发 entity-ready，避免空占位吃掉聚焦。
+   */
+  private async loadModelEntity(entity: TwinEntity): Promise<void> {
     if (!this.threeEngine || !this.modelLoader) {
       console.warn('[rendering-engine] Three 引擎未启用，无法渲染 MODEL_3D');
       return;
     }
-    const cfg = entity.instance.componentConfig;
-    const lod = cfg.lodLevels as Record<string, string> | undefined;
-    const single = (cfg.modelUrl ?? cfg.url) as string | undefined;
-    let url = single;
-    if (lod && (lod.HIGH || lod.MEDIUM)) {
-      url = (lod.HIGH ?? lod.MEDIUM) as string;
-    }
+    const url = this.resolveModelUrl(entity.instance);
+    const gen = this.bumpModelGen(entity.id);
+    entity.pendingUrl = url;
     if (!url) {
-      // 未选择模型时放一个线框占位体：让「已添加但未配置」的三维组件在画布上可见、可点选，
-      // 而不是空无一物（选中该组件后在属性面板「选择模型」即可替换为真实模型）。
+      if (!this.isCurrentModel(entity.id, gen)) return;
       console.warn(`[rendering-engine] MODEL_3D ${entity.id} 缺少模型地址，已用占位体代替`);
+      this.detachModelObject(entity);
       this.addPlaceholder(entity, 40);
+      this.applyEntityVisibility(entity);
+      this.emitModelState(entity, 'placeholder');
       return;
     }
+    this.emitModelState(entity, 'loading', url);
     let obj: THREE.Object3D;
     try {
       obj = await this.modelLoader.load(url);
     } catch (err) {
-      // 加载失败（404 / 解析异常）时不要留白：降级为占位体并上报，便于在控制台定位问题。
+      if (!this.isCurrentModel(entity.id, gen)) return;
+      const reason = explainModelError(err);
       console.warn(
         `[rendering-engine] MODEL_3D ${entity.id} 模型加载失败，已用占位体代替：${url}`,
         err,
       );
-      this.bus.emit('error', { message: `模型加载失败：${url}`, error: err });
+      this.bus.emit('error', { message: reason, error: err });
+      this.bus.emit('entity-error', { id: entity.id, url, reason });
+      this.detachModelObject(entity);
       this.addPlaceholder(entity, 40);
+      this.applyEntityVisibility(entity);
+      this.emitModelState(entity, 'error', url, reason);
       return;
     }
-    this.applyTransform(obj, entity.instance.position);
-    obj.userData.entityId = entity.id;
-    this.threeEngine.scene.add(obj);
-    entity.threeObject = obj;
+    if (!this.isCurrentModel(entity.id, gen) || !this.entityManager.has(entity.id)) {
+      this.modelLoader.unref(url);
+      return;
+    }
+    this.detachModelObject(entity);
+    const root = this.prepareModelRoot(obj, entity.instance.position);
+    root.userData.entityId = entity.id;
+    this.applyTransform(root, entity.instance.position);
+    this.threeEngine.scene.add(root);
+    entity.threeObject = root;
     entity.modelUrl = url;
+    entity.pendingUrl = url;
     entity.engine = 'THREE';
     entity.currentDetail = 'HIGH';
+    this.applyEntityVisibility(entity);
+    const meta = (obj.userData.modelMeta as ModelMetrics | undefined) ?? {
+      polygonCount: 0,
+      textureCount: 0,
+      animations: (obj.userData.animationNames as string[] | undefined) ?? [],
+      boundingBox: boundsFromBox(new THREE.Box3()),
+    };
+    entity.modelTriangles = meta.polygonCount;
+    entity.modelTextureCount = meta.textureCount;
+    entity.modelAnimations = meta.animations;
+    const focus = resolveObjectFocus(root);
+    this.emitModelState(entity, 'ready', url);
+    this.bus.emit('entity-ready', {
+      id: entity.id,
+      url,
+      box: boundsFromBox(focus.box),
+      triangles: meta.polygonCount,
+      textureCount: meta.textureCount,
+      animations: meta.animations,
+    });
+    if (this.highlightedId === entity.id) this.threeEngine.setOutlineTarget([root]);
+  }
+
+  /** 卸下当前 Three 对象。共享模型只减引用，占位体释放自己的几何。 */
+  private detachModelObject(entity: TwinEntity): void {
+    const obj = entity.threeObject;
+    if (obj && this.threeEngine) {
+      this.threeEngine.scene.remove(obj);
+      if (obj.userData?.placeholder) this.disposePlaceholder(obj);
+      else if (entity.modelUrl && this.modelLoader) this.modelLoader.unref(entity.modelUrl);
+    }
+    entity.threeObject = undefined;
+    entity.modelUrl = undefined;
   }
 
   /**
@@ -379,10 +479,11 @@ export class TwinViewer {
         opacity: 0.85,
       }),
     );
-    box.position.y = size / 2;
+    // ENU Z-up：占位体立在 z=0 地面上，而不是沿北向躺倒
+    box.position.z = size / 2;
     group.add(box);
 
-    // 地面圆环：便于判断占位体的落点与朝向
+    // 地面圆环落在 XY 平面，便于判断占位体的落点
     const ring = new THREE.Mesh(
       new THREE.RingGeometry(size * 0.62, size * 0.72, 32),
       new THREE.MeshBasicMaterial({
@@ -392,8 +493,7 @@ export class TwinViewer {
         opacity: 0.5,
       }),
     );
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.1;
+    ring.position.z = 0.05;
     group.add(ring);
 
     group.userData.entityId = entity.id;
@@ -787,6 +887,18 @@ export class TwinViewer {
 
   // ------------------------------------------------------------- 坐标/变换
 
+  /**
+   * 把 Y-up 模型转成 ENU Z-up。
+   * 既有 AI/历史场景已经把这次转换写进 rotation.x=±90；再包一层会变成 180° 倒置。
+   * 因此只在实例未显式承担该转换时包裹；普通用户旋转仍叠加在包裹层上。
+   */
+  private prepareModelRoot(
+    content: THREE.Object3D,
+    transform: SceneComponentInstance['position'],
+  ): THREE.Object3D {
+    return isLegacyYUpRotation(transform.rotation) ? content : wrapYUpForEnu(content);
+  }
+
   /** 把 Transform 应用到 Three 对象（ENU 局部坐标定位） */
   private applyTransform(obj: THREE.Object3D, transform: SceneComponentInstance['position']): void {
     let pos: THREE.Vector3;
@@ -814,9 +926,17 @@ export class TwinViewer {
     if (!this.lodController || !this.threeEngine) return;
     const camPos = this.threeEngine.camera.position;
     for (const entity of this.entityManager.byEngine('THREE')) {
+      if (!entity.threeObject) continue;
+      // 用户或图层隐藏后，LOD 不能把对象重新打开
+      if (!entity.visible) {
+        entity.threeObject.visible = false;
+        continue;
+      }
       const lod = entity.instance.componentConfig.lodLevels as Record<string, string> | undefined;
-      if (!lod || !entity.threeObject) continue;
-      const dist = camPos.distanceTo(entity.threeObject.position);
+      if (!lod) continue;
+      // 偏心模型用变换后的包围盒中心，不能用对象原点
+      const { center } = resolveObjectFocus(entity.threeObject);
+      const dist = camPos.distanceTo(center);
       const detail = this.lodController.resolve(dist);
       if (detail === 'HIDDEN') {
         entity.threeObject.visible = false;
@@ -834,23 +954,41 @@ export class TwinViewer {
 
   private async swapModel(entity: TwinEntity, url: string): Promise<void> {
     if (entity.swapping || !this.threeEngine || !this.modelLoader) return;
+    if (
+      url === entity.modelUrl &&
+      entity.threeObject &&
+      !entity.threeObject.userData?.placeholder
+    ) {
+      return;
+    }
     entity.swapping = true;
+    entity.pendingUrl = url;
+    const gen = this.bumpModelGen(entity.id);
     try {
       const obj = await this.modelLoader.load(url);
-      this.applyTransform(obj, entity.instance.position);
-      obj.userData.entityId = entity.id;
-      if (entity.threeObject) {
-        this.threeEngine.scene.remove(entity.threeObject);
-        if (entity.modelUrl) this.modelLoader.unref(entity.modelUrl);
+      if (!this.isCurrentModel(entity.id, gen) || !this.entityManager.has(entity.id)) {
+        this.modelLoader.unref(url);
+        return;
       }
-      this.threeEngine.scene.add(obj);
-      entity.threeObject = obj;
+      this.detachModelObject(entity);
+      const root = this.prepareModelRoot(obj, entity.instance.position);
+      root.userData.entityId = entity.id;
+      this.applyTransform(root, entity.instance.position);
+      this.threeEngine.scene.add(root);
+      entity.threeObject = root;
       entity.modelUrl = url;
+      entity.modelStatus = 'ready';
+      this.applyEntityVisibility(entity);
       if (this.highlightedId === entity.id) {
-        this.threeEngine.setOutlineTarget([obj]);
+        this.threeEngine.setOutlineTarget([root]);
       }
+    } catch (err) {
+      if (!this.isCurrentModel(entity.id, gen)) return;
+      const reason = explainModelError(err);
+      this.bus.emit('entity-error', { id: entity.id, url, reason });
+      this.emitModelState(entity, 'error', url, reason);
     } finally {
-      entity.swapping = false;
+      if (this.entityManager.has(entity.id)) entity.swapping = false;
     }
   }
 
@@ -898,11 +1036,42 @@ export class TwinViewer {
         ...(patch.componentConfig ?? {}),
       },
     };
+    const type = merged.componentType ?? '';
+    if (type === ComponentType.MODEL_3D && (existing.instance.componentType ?? '') === type) {
+      existing.instance = merged;
+      // 快路径/加载中都要同步实体的独立可见性与图层归属，否则隐藏与图层开关不生效。
+      existing.visible = merged.visible ?? true;
+      existing.layerId = merged.layerId;
+      const nextUrl = this.resolveModelUrl(merged);
+      const sameReady =
+        !!nextUrl &&
+        nextUrl === existing.modelUrl &&
+        !!existing.threeObject &&
+        !existing.threeObject.userData?.placeholder &&
+        existing.modelStatus === 'ready';
+      const samePlaceholder =
+        !nextUrl && existing.modelStatus === 'placeholder' && !!existing.threeObject;
+      const sameInFlight =
+        existing.modelStatus === 'loading' && nextUrl === (existing.pendingUrl ?? '');
+      if ((sameReady || samePlaceholder) && existing.threeObject) {
+        this.applyTransform(existing.threeObject, merged.position);
+        this.applyEntityVisibility(existing);
+        return;
+      }
+      if (sameInFlight) {
+        this.applyEntityVisibility(existing);
+        return;
+      }
+      await this.loadModelEntity(existing);
+      this.applyEntityVisibility(existing);
+      return;
+    }
     this.removeEntity(id);
     await this.addEntity(merged);
   }
 
   removeEntity(id: string): void {
+    this.bumpModelGen(id);
     const entity = this.entityManager.remove(id);
     if (!entity) return;
     if ((entity.instance.componentType ?? '') === ComponentType.POI) {
@@ -915,10 +1084,8 @@ export class TwinViewer {
     if (this.highlightedId === id) this.clearHighlight();
     if (entity.threeObject && this.threeEngine) {
       this.threeEngine.scene.remove(entity.threeObject);
-      if (entity.modelUrl && this.modelLoader) this.modelLoader.unref(entity.modelUrl);
-      // 占位体是自己 new 出来的几何体/材质，必须手动释放；真实模型交给 ModelLoader 管理
-      else if (entity.threeObject.userData?.placeholder)
-        this.disposePlaceholder(entity.threeObject);
+      if (entity.threeObject.userData?.placeholder) this.disposePlaceholder(entity.threeObject);
+      else if (entity.modelUrl && this.modelLoader) this.modelLoader.unref(entity.modelUrl);
     }
     if (entity.effectId && this.threeEngine) {
       this.threeEngine.effects.remove(entity.effectId);
@@ -950,19 +1117,119 @@ export class TwinViewer {
   }
 
   flyToEntity(id: string, duration = 2): void {
+    this.fitToEntity(id, duration);
+  }
+
+  /**
+   * 按变换后的包围盒对焦，只移动相机。
+   * 纯三维调 Orbit 与裁剪面；有 Cesium 时用包围盒中心的地理坐标和真实半径。
+   */
+  fitToEntity(id: string, duration = 1.2): boolean {
     const entity = this.entityManager.get(id);
-    if (!entity || !this.cesiumEngine?.viewer) return;
-    if (entity.engine === 'CESIUM' && entity.cesiumRef) {
+    if (!entity) return false;
+    if (entity.engine === 'CESIUM' && entity.cesiumRef && this.cesiumEngine?.viewer) {
       this.cesiumEngine.viewer.flyTo(entity.cesiumRef as Cesium.Entity, { duration });
-      return;
+      return true;
     }
-    if (entity.engine === 'THREE' && entity.threeObject) {
-      const carto = CoordinateTransform.localToWgs84(entity.threeObject.position, this.anchor);
-      this.flyTo(
-        { longitude: carto.longitude, latitude: carto.latitude, height: carto.height + 300 },
-        duration,
+    if (!entity.threeObject) return false;
+    return this.focusObject(entity.threeObject, duration);
+  }
+
+  /** 纯三维初次进入：对全部可见且已就绪的模型取并集。没有模型时保持默认斜视。 */
+  frameScene(): boolean {
+    if (!this.threeEngine?.hasOrbit) return false;
+    const box = new THREE.Box3();
+    let any = false;
+    for (const entity of this.entityManager.byEngine('THREE')) {
+      if (!entity.visible || !entity.threeObject || entity.modelStatus !== 'ready') continue;
+      if (entity.threeObject.userData?.placeholder) continue;
+      const focus = resolveObjectFocus(entity.threeObject);
+      if (focus.empty) continue;
+      box.union(focus.box);
+      any = true;
+    }
+    if (!any || box.isEmpty()) return false;
+    const center = box.getCenter(new THREE.Vector3());
+    const radius = Math.max(box.getBoundingSphere(new THREE.Sphere()).radius, 1);
+    this.threeEngine.frameBox(center, radius);
+    return true;
+  }
+
+  /**
+   * 计算贴地后的局部位置，使世界包围盒 min.z = 0。不改相机、不写场景。
+   * 若变换带 cartographic，请连同返回的 cartographic 一起写回，否则地理坐标仍优先。
+   */
+  getGroundSnap(id: string): {
+    delta: { x: number; y: number; z: number };
+    position: { x: number; y: number; z: number };
+    cartographic: { longitude: number; latitude: number; height: number };
+  } | null {
+    const entity = this.entityManager.get(id);
+    if (!entity?.threeObject) return null;
+    const snap = groundSnapOf(entity.threeObject);
+    if (!snap) return null;
+    const local = new THREE.Vector3(snap.position.x, snap.position.y, snap.position.z);
+    return {
+      delta: { x: 0, y: 0, z: snap.deltaZ },
+      position: snap.position,
+      cartographic: CoordinateTransform.localToWgs84(local, this.anchor),
+    };
+  }
+
+  getModelState(id: string): ModelEntityState | null {
+    const entity = this.entityManager.get(id);
+    if (!entity || (entity.instance.componentType ?? '') !== ComponentType.MODEL_3D) return null;
+    const state: ModelEntityState = {
+      status: entity.modelStatus ?? 'placeholder',
+      url: entity.modelUrl ?? entity.pendingUrl,
+      reason: entity.modelError,
+      triangles: entity.modelTriangles,
+      textureCount: entity.modelTextureCount,
+      animations: entity.modelAnimations,
+    };
+    if (entity.threeObject && entity.modelStatus === 'ready') {
+      state.box = boundsFromBox(resolveObjectFocus(entity.threeObject).box);
+    }
+    return state;
+  }
+
+  setGroundGridVisible(visible: boolean): void {
+    this.threeEngine?.setGridVisible(visible);
+  }
+
+  /** 纯三维空白区域接收 Orbit。融合模式忽略，避免和 Cesium 相机同步抢控制权。 */
+  setPointerEnabled(enabled: boolean): void {
+    this.threeEngine?.setPointerEnabled(enabled);
+  }
+
+  private focusObject(object: THREE.Object3D, duration: number): boolean {
+    const focus = resolveObjectFocus(object);
+    const viewer = this.cesiumEngine?.viewer;
+    if (viewer?.camera?.flyToBoundingSphere) {
+      const carto = CoordinateTransform.localToWgs84(focus.center, this.anchor);
+      const frustum = viewer.camera.frustum as
+        { fov?: number; fovy?: number; aspectRatio?: number } | undefined;
+      const aspect = typeof frustum?.aspectRatio === 'number' ? frustum.aspectRatio : 1;
+      // Cesium 的 fov 在宽>高时是水平视场，直接当竖直用会让相机过近、模型上下被裁。
+      const verticalFov =
+        typeof frustum?.fov === 'number'
+          ? toVerticalFov(frustum.fov, aspect, frustum.fovy)
+          : DEFAULT_VERTICAL_FOV;
+      const range = focusDistance(focus.radius, verticalFov, aspect);
+      viewer.camera.flyToBoundingSphere(
+        new Cesium.BoundingSphere(
+          Cesium.Cartesian3.fromDegrees(carto.longitude, carto.latitude, carto.height),
+          focus.radius,
+        ),
+        { offset: new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-45), range), duration },
       );
+      return true;
     }
+    if (this.threeEngine) {
+      this.threeEngine.frameBox(focus.center, focus.radius);
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -1042,16 +1309,24 @@ export class TwinViewer {
   }
 
   getCameraView(): CameraView {
-    return (
-      this.cesiumEngine?.getCameraView() ?? {
-        longitude: 0,
-        latitude: 0,
-        height: 0,
-        heading: 0,
-        pitch: 0,
+    const cesiumView = this.cesiumEngine?.getCameraView();
+    if (cesiumView) return cesiumView;
+    if (this.threeEngine?.hasOrbit) {
+      const position = this.threeEngine.camera.position;
+      const carto = CoordinateTransform.localToWgs84(position, this.anchor);
+      const target = this.threeEngine.getOrbitTarget();
+      const dir = target.sub(position);
+      const horizontal = Math.hypot(dir.x, dir.y);
+      return {
+        longitude: carto.longitude,
+        latitude: carto.latitude,
+        height: carto.height,
+        heading: THREE.MathUtils.radToDeg(Math.atan2(dir.x, dir.y)),
+        pitch: THREE.MathUtils.radToDeg(Math.atan2(dir.z, horizontal)),
         roll: 0,
-      }
-    );
+      };
+    }
+    return { longitude: 0, latitude: 0, height: 0, heading: 0, pitch: 0, roll: 0 };
   }
 
   // ----------------------------------------------------------------- 高亮
@@ -1223,6 +1498,7 @@ export class TwinViewer {
   }
 
   destroy(): void {
+    this.destroyed = true;
     this.running = false;
     if (this.rafId) {
       cancelAnimationFrame(this.rafId);
@@ -1236,6 +1512,7 @@ export class TwinViewer {
     this.parentMatrixSigs.clear();
     this.poiCount = 0;
     this.attachedPoiCount = 0;
+    this.modelGen.clear();
     this.modelLoader?.dispose();
     this.threeEngine?.destroy();
     this.cesiumEngine?.destroy();

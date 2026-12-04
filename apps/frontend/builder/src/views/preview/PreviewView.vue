@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { TwinViewer, type OverviewPoiItem, type PerfStats } from '@dt/rendering-engine';
+import {
+  TwinViewer,
+  type OverviewPoiItem,
+  type PerfStats,
+  type TwinEventName,
+} from '@dt/rendering-engine';
+import { configurePure3D, frameModels, isPure3D } from '@/views/editor/utils/pure-3d';
 import { WidgetRenderer } from '@dt/widgets';
 import type {
   AlertTriggeredPayload,
@@ -308,6 +314,15 @@ async function initViewer(): Promise<void> {
     return;
   }
   viewer.value = instance;
+  if (isPure3D(scene.value.config)) {
+    configurePure3D(instance, scene.value.config);
+    let framed = false;
+    instance.on('entity-ready' as TwinEventName, () => {
+      if (framed || viewer.value !== instance) return;
+      framed = true;
+      frameModels(instance);
+    });
+  }
 
   // 先并发加载模型/瓦片/特效实体（ModelLoader 已具备同 URL in-flight 去重），
   // 再加载 POI 实体，既显著缩短冷启动耗时，又保证 POI 自动吸附命中已就位的模型包围盒。

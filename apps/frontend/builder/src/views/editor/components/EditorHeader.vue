@@ -10,6 +10,7 @@ import { storeToRefs } from 'pinia';
 import { useEditorStore } from '@/stores/editor';
 import { SCENE_STATUS_TEXT, SceneStatus } from '@dt/shared-types';
 import BaseButton from '@/components/ui/BaseButton.vue';
+import BaseTooltip from '@/components/ui/BaseTooltip.vue';
 import BaseInput from '@/components/ui/BaseInput.vue';
 import BaseModal from '@/components/ui/BaseModal.vue';
 import BaseDrawer from '@/components/ui/BaseDrawer.vue';
@@ -104,6 +105,13 @@ const collabBadge = computed(() => {
       : { label: '协同只读', cls: 'collab-ro', title: '当前账号仅有查看权限，无法编辑节点属性' };
   }
   if (collabStatus.value === 'reconnecting' || collabStatus.value === 'connecting') {
+    if (collabMembers.value.length <= 1) {
+      return {
+        label: '连接中',
+        cls: 'collab-quiet',
+        title: '当前只有你在编辑，协同重连不影响本地修改',
+      };
+    }
     return {
       label: '协同重连中',
       cls: 'collab-wait',
@@ -142,42 +150,83 @@ const collabBadge = computed(() => {
     </div>
 
     <div class="header-center">
-      <BaseButton type="ghost" size="sm" icon="undo" :disabled="!canUndo" @click="store.undo()" />
-      <BaseButton type="ghost" size="sm" icon="redo" :disabled="!canRedo" @click="store.redo()" />
+      <BaseTooltip content="撤销">
+        <BaseButton
+          type="ghost"
+          size="sm"
+          icon="undo"
+          aria-label="撤销"
+          :disabled="!canUndo"
+          @click="store.undo()"
+        />
+      </BaseTooltip>
+      <BaseTooltip content="重做">
+        <BaseButton
+          type="ghost"
+          size="sm"
+          icon="redo"
+          aria-label="重做"
+          :disabled="!canRedo"
+          @click="store.redo()"
+        />
+      </BaseTooltip>
       <span class="divider" />
-      <BaseButton
-        type="ghost"
-        size="sm"
-        icon="grid"
-        :class="{ 'is-on': showGrid }"
-        @click="store.toggleGrid()"
-      />
-      <BaseButton
-        type="ghost"
-        size="sm"
-        icon="ruler"
-        :class="{ 'is-on': showRuler }"
-        @click="store.toggleRuler()"
-      />
-      <BaseButton
-        type="ghost"
-        size="sm"
-        icon="globe"
-        :class="{ 'is-on': globeEnabled }"
-        :title="globeEnabled ? '隐藏三维地球（切换为空白画布）' : '显示三维地球'"
-        @click="store.setGlobeEnabled(!globeEnabled)"
-      />
-      <BaseButton
-        type="ghost"
-        size="sm"
-        :icon="theme === 'dark' ? 'sun' : 'moon'"
-        :title="theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'"
-        @click="store.toggleTheme()"
-      />
+      <BaseTooltip content="网格">
+        <BaseButton
+          type="ghost"
+          size="sm"
+          icon="grid"
+          aria-label="网格"
+          :aria-pressed="showGrid"
+          :class="{ 'is-on': showGrid }"
+          @click="store.toggleGrid()"
+        />
+      </BaseTooltip>
+      <BaseTooltip content="标尺">
+        <BaseButton
+          type="ghost"
+          size="sm"
+          icon="ruler"
+          aria-label="标尺"
+          :aria-pressed="showRuler"
+          :class="{ 'is-on': showRuler }"
+          @click="store.toggleRuler()"
+        />
+      </BaseTooltip>
+      <BaseTooltip :content="globeEnabled ? '隐藏三维地球' : '显示三维地球'">
+        <BaseButton
+          type="ghost"
+          size="sm"
+          icon="globe"
+          aria-label="三维地球"
+          :aria-pressed="globeEnabled"
+          :class="{ 'is-on': globeEnabled }"
+          @click="store.setGlobeEnabled(!globeEnabled)"
+        />
+      </BaseTooltip>
+      <BaseTooltip :content="theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'">
+        <BaseButton
+          type="ghost"
+          size="sm"
+          :icon="theme === 'dark' ? 'sun' : 'moon'"
+          :aria-label="theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'"
+          @click="store.toggleTheme()"
+        />
+      </BaseTooltip>
       <span class="divider" />
-      <BaseButton type="ghost" size="sm" icon="minus" @click="store.zoomOut()" />
+      <BaseTooltip content="缩小">
+        <BaseButton
+          type="ghost"
+          size="sm"
+          icon="minus"
+          aria-label="缩小"
+          @click="store.zoomOut()"
+        />
+      </BaseTooltip>
       <span class="zoom-text">{{ Math.round(canvasScale * 100) }}%</span>
-      <BaseButton type="ghost" size="sm" icon="plus" @click="store.zoomIn()" />
+      <BaseTooltip content="放大">
+        <BaseButton type="ghost" size="sm" icon="plus" aria-label="放大" @click="store.zoomIn()" />
+      </BaseTooltip>
       <BaseButton type="ghost" size="sm" icon="fit" @click="fitScreen">适应</BaseButton>
     </div>
 
@@ -322,6 +371,12 @@ const collabBadge = computed(() => {
 .collab-err {
   background: #fff5f5;
   color: #e03131;
+}
+.collab-quiet {
+  background: transparent;
+  color: #94a3b8;
+  font-weight: 400;
+  padding: 0;
 }
 .avatar {
   width: 26px;

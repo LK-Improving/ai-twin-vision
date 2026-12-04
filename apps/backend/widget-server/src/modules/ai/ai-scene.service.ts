@@ -7,6 +7,7 @@ import {
   type AiSceneTaskItem,
   type EngineConfig,
   type GenerateSceneResult,
+  type WidgetNode,
 } from '@dt/shared-types';
 import { BizException } from '../../common/exceptions/biz.exception';
 import type { RequestUser } from '../../common/decorators/current-user.decorator';
@@ -112,6 +113,7 @@ export class AiSceneService {
     const components = dslToComponents(dsl, { modelUrl, anchor: dsl.site.anchor });
     const layoutNodes = dslToLayout(dsl);
     const config = buildEngineConfig(dsl);
+    assignDomLayerIds(config, layoutNodes);
 
     // 6) 落库：先建场景，再写入组件与画布
     const name = (dto.name ?? '').trim() || dsl.meta.title;
@@ -181,6 +183,21 @@ export class AiSceneService {
     if (!task) throw new BizException(BizCode.AI_TASK_NOT_FOUND);
     return task;
   }
+}
+
+/** 把真实引擎配置里排序最前的 DOM 图层 id 递归写到 2D 节点及其子节点。 */
+function assignDomLayerIds(config: EngineConfig, nodes: WidgetNode[]): void {
+  const dom = config.layers
+    .filter((layer) => layer.engine === 'DOM')
+    .sort((a, b) => a.sortOrder - b.sortOrder)[0];
+  if (!dom) return;
+  const walk = (list: WidgetNode[]): void => {
+    for (const node of list) {
+      node.layerId = dom.id;
+      if (node.children?.length) walk(node.children);
+    }
+  };
+  walk(nodes);
 }
 
 /**

@@ -10,10 +10,10 @@ import { WidgetRenderer } from '@dt/widgets';
 import { alignRect, type Rect } from '@dt/layout-engine';
 import { useEditorStore } from '@/stores/editor';
 import { useNodeDrag, type DragItem } from '@/composables/useEditorDnd';
-import type { WidgetNode, WidgetRect } from '@dt/shared-types';
+import { ComponentType, type WidgetNode, type WidgetRect } from '@dt/shared-types';
 
 const store = useEditorStore();
-const { page, canvasScale, selectedIds } = storeToRefs(store);
+const { page, canvasScale, selectedIds, engineConfig } = storeToRefs(store);
 
 const emit = defineEmits<{ 'update:guides': [guides: GuideLine[]] }>();
 
@@ -23,14 +23,31 @@ export interface GuideLine {
   position: number;
 }
 
-/** 顶层 2D 节点 */
-const nodes = computed(() => page.value.nodes);
+/** 图层是否可见：缺省按可见处理，未知层不拦截 */
+const layerVisible = computed(() => {
+  const map = new Map<string, boolean>();
+  for (const layer of engineConfig.value.layers ?? []) map.set(layer.id, layer.visible !== false);
+  return map;
+});
+
+/** 顶层 2D 节点（过滤掉被图层组眼睛关掉的层；子节点随父级一起隐藏） */
+const nodes = computed(() =>
+  page.value.nodes.filter(
+    (node) => !node.layerId || layerVisible.value.get(node.layerId) !== false,
+  ),
+);
 
 const drag = useNodeDrag({
   getScale: () => canvasScale.value,
   snap: true,
   onMove: (id: string, rect: Partial<DragItem['rect']>) => {
     // 计算对齐参考线并对齐吸附
+    // 子节点坐标相对于父容器，不能与顶层画布坐标吸附。
+    if (!nodes.value.some((node) => node.id === id)) {
+      store.moveNode(id, rect);
+      emit('update:guides', []);
+      return;
+    }
     const { snapped, guides } = computeGuides(id, rect);
     store.moveNode(id, snapped);
     emit('update:guides', guides);
@@ -65,8 +82,33 @@ function computeGuides(
   return { snapped: { ...rect, x: snapped.x, y: snapped.y }, guides };
 }
 
-function onNodeMouseDown(e: MouseEvent, node: WidgetNode): void {
+// 命中面板内最上层可见子节点；子节点 rect 相对父面板，面板会裁剪其内容。
+function hitChild(node: WidgetNode, x: number, y: number): WidgetNode {
+  if (node.locked || node.type !== ComponentType.PANEL || !node.children?.length) return node;
+  const children = node.children
+    .map((child, index) => ({ child, index }))
+    .sort((a, b) => (b.child.rect.zIndex ?? 1) - (a.child.rect.zIndex ?? 1) || b.index - a.index);
+  for (const { child } of children) {
+    const r = child.rect;
+    if (
+      child.visible !== false &&
+      x >= r.x &&
+      y >= r.y &&
+      x < r.x + r.width &&
+      y < r.y + r.height
+    ) {
+      return hitChild(child, x - r.x, y - r.y);
+    }
+  }
+  return node;
+}
+
+function onNodeMouseDown(e: MouseEvent, root: WidgetNode): void {
   if (e.button !== 0) return;
+  const bounds = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  const x = (e.clientX - bounds.left) * (bounds.width ? root.rect.width / bounds.width : 1);
+  const y = (e.clientY - bounds.top) * (bounds.height ? root.rect.height / bounds.height : 1);
+  const node = hitChild(root, x, y);
   if (e.ctrlKey || e.metaKey) {
     const set = new Set(selectedIds.value);
     // 多选切换：已选则移除，未选则加入
@@ -81,7 +123,7 @@ function onNodeMouseDown(e: MouseEvent, node: WidgetNode): void {
     return;
   }
   const items: DragItem[] = store.selectedWrappers
-    .filter((w) => w.kind === '2D')
+    .filter((w) => w.kind === '2D' && !(w.data as WidgetNode).locked)
     .map((w) => ({ id: w.id, rect: { ...(w.data as WidgetNode).rect } }));
   drag.startDrag(e, items);
 }

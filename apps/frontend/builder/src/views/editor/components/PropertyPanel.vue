@@ -56,15 +56,6 @@ const FALLBACK_3D_SCHEMAS: Record<string, ComponentConfigSchema> = {
         group: '模型',
         placeholder: '从模型资产库选择 GLB',
       },
-      {
-        key: 'scale',
-        label: '缩放',
-        type: 'number',
-        default: 1,
-        min: 0.001,
-        step: 0.1,
-        group: '模型',
-      },
       { key: 'castShadow', label: '投射阴影', type: 'boolean', default: false, group: '渲染' },
       {
         key: 'animationName',
@@ -179,10 +170,12 @@ const selectedSchema = computed<ComponentConfigSchema | null>(() => {
   const own = detail?.props ?? [];
   const fallback = FALLBACK_3D_SCHEMAS[type];
   if (!fallback) return detail ?? null;
-  // 组件自带 schema 里没有的字段，补到最前面（modelUrl 这类关键字段优先露出）
-  const has = (k: string): boolean => own.some((p) => p.key === k);
-  const missing = fallback.props.filter((p) => !has(p.key));
-  return { ...(detail ?? {}), props: [...missing, ...own] };
+  // 缩放只留在 TransformEditor，避免和属性表单里的 scale 互相覆盖。
+  const ownProps = type === 'MODEL_3D' ? own.filter((prop) => prop.key !== 'scale') : own;
+  const missing = fallback.props.filter(
+    (prop) => prop.key !== 'scale' && !ownProps.some((item) => item.key === prop.key),
+  );
+  return { ...(detail ?? {}), props: [...missing, ...ownProps] };
 });
 
 /** 选中 3D 组件时懒加载其详情（含 configSchema） */
@@ -284,6 +277,47 @@ function onTransformChange(t: Transform): void {
   if (selectedNode.value?.kind === '3D') {
     store.updateComponent(selectedNode.value.id, { position: t }, 'xfm');
   }
+}
+
+const modelStatus = computed(() => {
+  const node = selectedNode.value;
+  if (!node || node.kind !== '3D' || node.data.componentType !== 'MODEL_3D') return null;
+  const config = node.data.componentConfig ?? {};
+  const url = String(config.modelUrl ?? config.url ?? '');
+  if (!url) return { status: 'empty' as const, text: '未选择模型', reason: '' };
+  const runtime = store.modelRuntime[node.id];
+  if (!runtime || runtime.status === 'loading' || runtime.status === 'placeholder') {
+    return { status: 'loading' as const, text: '模型加载中', reason: '' };
+  }
+  if (runtime.status === 'error') {
+    return {
+      status: 'error' as const,
+      text: '模型加载失败',
+      reason: runtime.reason || '请检查地址后重试',
+    };
+  }
+  return { status: 'ready' as const, text: '模型已就绪', reason: '' };
+});
+
+function focusSelectedModel(): void {
+  const node = selectedNode.value;
+  if (node?.kind === '3D') store.requestModelFocus(node.id);
+}
+
+function snapSelectedModel(): void {
+  const node = selectedNode.value;
+  if (node?.kind === '3D') store.requestModelSnap(node.id);
+}
+
+function resetSelectedScale(): void {
+  const node = selectedNode.value;
+  if (!node || node.kind !== '3D') return;
+  store.updateComponent(node.id, { position: { ...node.data.position, scale: 1 } }, 'scale-reset');
+}
+
+function retrySelectedModel(): void {
+  const node = selectedNode.value;
+  if (node?.kind === '3D') store.retryModel(node.id);
 }
 
 function onPropChange(value: Record<string, unknown>): void {
@@ -746,6 +780,27 @@ function onPropChange(value: Record<string, unknown>): void {
             :model-value="(selectedNode.data as any).position"
             @change="onTransformChange"
           />
+          <div v-if="modelStatus" class="model-ops">
+            <p class="model-status" :data-status="modelStatus.status">
+              {{ modelStatus.text }}
+              <span v-if="modelStatus.reason">{{ modelStatus.reason }}</span>
+            </p>
+            <div class="model-actions">
+              <BaseButton type="ghost" size="sm" @click="focusSelectedModel">居中对焦</BaseButton>
+              <BaseButton type="ghost" size="sm" @click="snapSelectedModel">自动贴地</BaseButton>
+              <BaseButton type="ghost" size="sm" @click="resetSelectedScale">
+                恢复原始比例
+              </BaseButton>
+              <BaseButton
+                v-if="modelStatus.status === 'error'"
+                type="ghost"
+                size="sm"
+                @click="retrySelectedModel"
+              >
+                重试
+              </BaseButton>
+            </div>
+          </div>
           <PropFormRenderer
             v-if="selectedSchema"
             :schema="selectedSchema"
@@ -832,6 +887,23 @@ function onPropChange(value: Record<string, unknown>): void {
   font-size: 12px;
   color: #868e96;
   margin-bottom: 8px;
+}
+.model-ops {
+  margin: -4px 0 12px;
+}
+.model-status {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: #495057;
+}
+.model-status span {
+  display: block;
+  color: #e03131;
+}
+.model-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 .node-config .sel-title {
   display: flex;

@@ -1785,6 +1785,53 @@
         ]
       }
     },
+    "/api/v1/files/model-assets/{id}": {
+      "patch": {
+        "operationId": "FileController_updateAsset",
+        "summary": "补录或更新 3D 模型资产元信息",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "资产 ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateModelAssetDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "文件与资产"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/files/{id}": {
       "delete": {
         "operationId": "FileController_remove",
@@ -1819,7 +1866,71 @@
       "get": {
         "operationId": "ModelAssetController_list",
         "summary": "获取 3D 模型资产列表",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "description": "页码，从 1 开始",
+            "schema": {
+              "minimum": 1,
+              "default": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "description": "每页条数",
+            "schema": {
+              "minimum": 1,
+              "maximum": 200,
+              "default": 20,
+              "type": "number"
+            }
+          },
+          {
+            "name": "sort",
+            "required": false,
+            "in": "query",
+            "description": "排序字段，前缀 - 表示降序，如 -createdAt",
+            "schema": {
+              "maxLength": 50,
+              "type": "string"
+            }
+          },
+          {
+            "name": "keyword",
+            "required": false,
+            "in": "query",
+            "description": "搜索关键词",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          },
+          {
+            "name": "assetType",
+            "required": false,
+            "in": "query",
+            "description": "资产类型：GLTF/GLB/FBX/OBJ/TILES_3D",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "assetTypes",
+            "required": false,
+            "in": "query",
+            "description": "逗号分隔的资产类型白名单，如 GLB,GLTF,FBX,OBJ；与 assetType 同时存在时以 assetType 为准",
+            "schema": {
+              "maxLength": 120,
+              "pattern": "/^[A-Za-z0-9_]{1,10}(,[A-Za-z0-9_]{1,10})*$/",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -3764,6 +3875,82 @@
           "md5",
           "totalChunks"
         ]
+      },
+      "ModelAssetVectorDto": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "z": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "z"
+        ]
+      },
+      "ModelAssetBoundingBoxDto": {
+        "type": "object",
+        "properties": {
+          "min": {
+            "$ref": "#/components/schemas/ModelAssetVectorDto"
+          },
+          "max": {
+            "$ref": "#/components/schemas/ModelAssetVectorDto"
+          }
+        },
+        "required": [
+          "min",
+          "max"
+        ]
+      },
+      "UpdateModelAssetDto": {
+        "type": "object",
+        "properties": {
+          "assetName": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "资产名称"
+          },
+          "thumbnailUrl": {
+            "type": "string",
+            "maxLength": 255,
+            "description": "缩略图地址，必须是本租户已上传 PNG 的 /static 路径"
+          },
+          "lodLevels": {
+            "type": "object",
+            "description": "LOD 层级配置",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "boundingBox": {
+            "description": "包围盒",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ModelAssetBoundingBoxDto"
+              }
+            ]
+          },
+          "polygonCount": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "面数，允许 0"
+          },
+          "textureCount": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "贴图数，允许 0"
+          }
+        }
       },
       "CreateModelAssetDto": {
         "type": "object",

@@ -20,7 +20,8 @@ const POSITION: Record<string, string> = {
   <span class="relative inline-flex group">
     <slot />
     <span
-      class="pointer-events-none absolute z-50 hidden whitespace-nowrap rounded-md bg-ink px-2 py-1 text-xs text-white shadow-card group-hover:block"
+      role="tooltip"
+      class="pointer-events-none absolute z-50 hidden whitespace-nowrap rounded-md bg-ink px-2 py-1 text-xs text-white shadow-card group-hover:block group-focus-within:block"
       :class="POSITION[placement]"
     >
       {{ content }}
