@@ -7,8 +7,8 @@
 import { computed, watch } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useEditorStore } from '@/stores/editor';
-import { getWidget } from '@dt/widgets';
-import type { ComponentConfigSchema, Transform } from '@dt/shared-types';
+import { evaluateVisibleExpr, getWidget } from '@dt/widgets';
+import type { ComponentConfigSchema, Transform, WidgetNode } from '@dt/shared-types';
 import BaseTabs from '@/components/ui/BaseTabs.vue';
 import BaseButton from '@/components/ui/BaseButton.vue';
 import BaseInput from '@/components/ui/BaseInput.vue';
@@ -25,6 +25,7 @@ import TransformEditor from './TransformEditor.vue';
 import DataBindingPanel from './DataBindingPanel.vue';
 import EventOrchestrationPanel from './EventOrchestrationPanel.vue';
 import StylePanel from './StylePanel.vue';
+import StateVarsPanel from './StateVarsPanel.vue';
 
 const store = useEditorStore();
 const toast = useToast();
@@ -330,6 +331,21 @@ function onPropChange(value: Record<string, unknown>): void {
     store.updateComponent(node.id, { componentConfig: value }, 'prop');
   }
 }
+
+const selected2DNode = computed<WidgetNode | null>(() =>
+  selectedNode.value?.kind === '2D' ? (selectedNode.value.data as WidgetNode) : null,
+);
+
+const visibleExprActive = computed(() =>
+  evaluateVisibleExpr(selected2DNode.value?.visibleExpr, store.resolvedStateVars),
+);
+
+function onVisibleExprChange(raw: string | number | null): void {
+  if (!selected2DNode.value) return;
+  // 写入空字符串而非 undefined，确保 Yjs 协同会话能同步清空、标脏并进入撤销栈
+  const text = String(raw ?? '').trim();
+  store.updateNode(selected2DNode.value.id, { visibleExpr: text }, 'visible-expr');
+}
 </script>
 
 <template>
@@ -355,6 +371,8 @@ function onPropChange(value: Record<string, unknown>): void {
               影像底图配置会保留，随时可以再打开。
             </p>
           </section>
+
+          <StateVarsPanel />
 
           <section class="cfg-block">
             <h4>Cesium 底图影像</h4>
@@ -808,6 +826,28 @@ function onPropChange(value: Record<string, unknown>): void {
             @change="onPropChange"
           />
           <EmptyState v-else text="该组件无可配置属性" />
+
+          <section v-if="selected2DNode" class="cfg-block visible-expr-block">
+            <div class="ve-head">
+              <h4>条件显隐（多页联动）</h4>
+              <span
+                v-if="selected2DNode.visibleExpr?.trim()"
+                class="ve-badge"
+                :class="visibleExprActive ? 'is-show' : 'is-hide'"
+              >
+                当前：{{ visibleExprActive ? '显示' : '隐藏' }}
+              </span>
+            </div>
+            <BaseInput
+              :model-value="selected2DNode.visibleExpr ?? ''"
+              size="sm"
+              placeholder="如 activePage === '环保监管'（留空始终显示）"
+              @update:model-value="onVisibleExprChange"
+            />
+            <p class="cfg-hint">
+              基于场景全局变量求值；预览/发布页为假时隐藏，编辑画布保留半透明提示以便选取。
+            </p>
+          </section>
         </div>
       </div>
 
@@ -917,5 +957,35 @@ function onPropChange(value: Record<string, unknown>): void {
   font-size: 11px;
   color: #adb5bd;
   font-weight: 400;
+}
+.visible-expr-block {
+  border: 1px solid #eef1f5;
+  border-radius: 8px;
+  padding: 10px;
+  margin-top: 12px;
+}
+.ve-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.ve-head h4 {
+  margin: 0;
+  font-size: 13px;
+  color: #425466;
+}
+.ve-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+.ve-badge.is-show {
+  background: #dcfce7;
+  color: #15803d;
+}
+.ve-badge.is-hide {
+  background: #fef3c7;
+  color: #b45309;
 }
 </style>

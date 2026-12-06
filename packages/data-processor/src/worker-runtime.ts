@@ -427,6 +427,15 @@ export function sandboxWorkerMain(allowlistItems: readonly string[]): void {
     TypeError,
     RangeError,
     Symbol,
+    Reflect,
+    typeof Intl !== 'undefined' ? Intl : undefined,
+    typeof URL !== 'undefined' ? URL : undefined,
+    typeof URL !== 'undefined' ? URL.prototype : undefined,
+    typeof ArrayBuffer !== 'undefined' ? ArrayBuffer : undefined,
+    typeof ArrayBuffer !== 'undefined' ? ArrayBuffer.prototype : undefined,
+    typeof Uint8Array !== 'undefined' ? Uint8Array : undefined,
+    typeof Uint8Array !== 'undefined' ? Uint8Array.prototype : undefined,
+    typeof performance !== 'undefined' ? performance : undefined,
   ];
   for (const item of intrinsicsToFreeze) {
     safeFreeze(item);

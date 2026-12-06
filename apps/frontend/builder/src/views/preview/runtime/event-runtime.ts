@@ -10,6 +10,7 @@
  */
 import type { EventBinding, EventAction, WidgetNode } from '@dt/shared-types';
 import { ActionType } from '@dt/shared-types';
+import { resolveTemplateValue } from '@dt/widgets/runtime/state-expr';
 import { getScriptSandbox, type CapabilityHost, type ScriptSandbox } from '@/sandbox';
 
 export interface RuntimeContext {
@@ -58,7 +59,7 @@ export class EventRuntime {
   }
 
   /**
-   * 为容器内的 2D 节点绑定 DOM 事件（click / dblclick / hover）。
+   * 为容器内的 2D 节点绑定 DOM 事件（click / dblclick / hover）以及组件自定义事件（dt-widget-event）。
    * 通过 [data-node-id] 定位节点元素。
    */
   bindDomEvents(): void {
@@ -71,9 +72,13 @@ export class EventRuntime {
     ];
     for (const ev of events) {
       const listener = (e: Event) => {
-        const el = (e.currentTarget as HTMLElement)?.closest(
-          '[data-node-id]',
-        ) as HTMLElement | null;
+        const current = e.currentTarget as HTMLElement | null;
+        // 嵌套容器内子节点触发冒泡事件时，仅由最内层归属节点处理，避免误触发父容器绑定
+        if (ev.dom !== 'mouseenter') {
+          const owner = (e.target as HTMLElement | null)?.closest('[data-node-id]');
+          if (owner && owner !== current) return;
+        }
+        const el = current?.closest('[data-node-id]') as HTMLElement | null;
         const id = el?.getAttribute('data-node-id');
         if (id) this.fire(id, ev.name);
       };
@@ -82,6 +87,20 @@ export class EventRuntime {
         this.handlers.push(() => el.removeEventListener(ev.dom, listener));
       });
     }
+    const widgetEventListener = (e: Event) => {
+      const detail = (e as CustomEvent<{ event?: string; payload?: unknown }>).detail;
+      if (!detail?.event) return;
+      const current = e.currentTarget as HTMLElement | null;
+      const owner = (e.target as HTMLElement | null)?.closest('[data-node-id]');
+      if (owner && owner !== current) return;
+      const el = current?.closest('[data-node-id]') as HTMLElement | null;
+      const id = el?.getAttribute('data-node-id');
+      if (id) this.fire(id, detail.event, detail.payload);
+    };
+    root.querySelectorAll('[data-node-id]').forEach((el) => {
+      el.addEventListener('dt-widget-event', widgetEventListener);
+      this.handlers.push(() => el.removeEventListener('dt-widget-event', widgetEventListener));
+    });
   }
 
   /** 绑定三维实体拾取：viewer 点击携带 entityId 时触发 entityPick 事件 */
@@ -89,18 +108,18 @@ export class EventRuntime {
     const v = this.ctx.viewer;
     if (!v) return;
     const off = v.on('click', (res: { entityId?: string }) => {
-      if (res.entityId) this.fire(res.entityId, 'entityPick');
+      if (res.entityId) this.fire(res.entityId, 'entityPick', res);
     });
     this.handlers.push(off);
   }
 
   /** 触发某事件源某事件，依次执行其动作序列 */
-  fire(sourceId: string, eventName: string): void {
+  fire(sourceId: string, eventName: string, payload?: unknown): void {
     const all = this.bindings.filter(
       (b) => b.sourceId === sourceId && b.event === eventName && b.enabled !== false,
     );
     for (const b of all) {
-      b.actions.forEach((a) => void this.runAction(a, 0));
+      b.actions.forEach((a) => void this.runAction(a, 0, payload));
     }
   }
 
@@ -110,13 +129,13 @@ export class EventRuntime {
     this.bindings = list ?? [];
   }
 
-  private async runAction(action: EventAction, _index: number): Promise<void> {
+  private async runAction(action: EventAction, _index: number, payload?: unknown): Promise<void> {
     const delay = action.delay ?? 0;
     if (action.condition && action.condition.trim()) {
       // 条件表达式在沙箱内求值：出错或超时按「不放行」处理，与旧行为一致
       const res = await this.sandbox.evalExpression(
         action.condition,
-        undefined,
+        payload,
         this.variablesSnapshot(),
       );
       if (!res.ok) {
@@ -125,7 +144,7 @@ export class EventRuntime {
       }
       if (!res.value) return;
     }
-    await new Promise<void>((r) => setTimeout(r, delay));
+    if (delay > 0) await new Promise<void>((r) => setTimeout(r, delay));
     switch (action.type as ActionType) {
       case ActionType.CALL_COMPONENT:
         this.callComponent(action);
@@ -149,7 +168,7 @@ export class EventRuntime {
         await this.requestApi(action);
         break;
       case ActionType.SET_VARIABLE:
-        this.setVariable(action);
+        this.setVariable(action, payload);
         break;
       case ActionType.RUN_SCRIPT:
         await this.runScript(action);
@@ -191,8 +210,13 @@ export class EventRuntime {
     this.ctx.viewer?.setEntityVisible(id, visible);
   }
 
+  private resolveTargetId(action: EventAction): string | undefined {
+    const id = action.targetId ?? (action.params?.targetId as string | undefined);
+    return id && id.trim() ? id : undefined;
+  }
+
   private callComponent(action: EventAction): void {
-    const id = action.targetId;
+    const id = this.resolveTargetId(action);
     if (!id || !this.ctx.container) return;
     const el = this.ctx.container.querySelector(`[data-node-id="${id}"]`);
     if (el) {
@@ -206,7 +230,7 @@ export class EventRuntime {
   }
 
   private toggleVisible(action: EventAction): void {
-    const id = action.targetId;
+    const id = this.resolveTargetId(action);
     if (!id) return;
     const node = this.ctx.nodes.get(id);
     if (node) {
@@ -238,14 +262,14 @@ export class EventRuntime {
   }
 
   private highlight(action: EventAction): void {
-    const id = action.targetId;
+    const id = this.resolveTargetId(action);
     if (!id) return;
     if (action.params?.clear) this.ctx.viewer?.clearHighlight();
     else this.ctx.viewer?.highlight(id, (action.params?.color as string) ?? '#ffcc00');
   }
 
   private openPanel(action: EventAction): void {
-    const id = action.targetId;
+    const id = this.resolveTargetId(action);
     if (!id || !this.ctx.container) return;
     const el = this.ctx.container.querySelector(`[data-node-id="${id}"]`);
     if (el) el.classList.toggle('dt-panel-open');
@@ -272,10 +296,17 @@ export class EventRuntime {
     }
   }
 
-  private setVariable(action: EventAction): void {
+  private setVariable(action: EventAction, payload?: unknown): void {
     const key = action.params?.variable as string | undefined;
-    if (key == null) return;
-    this.ctx.setVar(key, action.params?.value);
+    if (!key) return;
+    let nextValue: unknown = action.params?.value;
+    if (typeof nextValue === 'string' && nextValue.includes('{{')) {
+      nextValue = resolveTemplateValue(nextValue, {
+        ...this.variablesSnapshot(),
+        data: payload,
+      });
+    }
+    this.ctx.setVar(key, nextValue);
   }
 
   private async runScript(action: EventAction): Promise<void> {

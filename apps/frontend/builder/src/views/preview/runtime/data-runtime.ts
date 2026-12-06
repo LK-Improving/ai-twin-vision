@@ -52,7 +52,7 @@ export class DataRuntime {
   private timers = new Map<string, number>();
   private scriptJobs = new Map<
     string,
-    { abort: AbortController; running: boolean; prev?: unknown }
+    { abort: AbortController; running: boolean; pending: boolean; prev?: unknown }
   >();
 
   /** 脚本成功后恢复节点状态，即使结果没有变化。 */
@@ -251,12 +251,12 @@ export class DataRuntime {
   }
 
   /** 手动刷新单个节点 */
-  async refresh(node: WidgetNode): Promise<void> {
+  async refresh(node: WidgetNode, opts?: { queueIfRunning?: boolean }): Promise<void> {
     const binding = node.dataBinding;
     if (!binding || this.disposed) return;
     const mode = resolveDataBindingMode(binding);
     if (mode === 'script') {
-      await this.refreshScript(node, binding);
+      await this.refreshScript(node, binding, opts?.queueIfRunning === true);
       return;
     }
     try {
@@ -290,13 +290,22 @@ export class DataRuntime {
     }
   }
 
-  private async refreshScript(node: WidgetNode, binding: DataBinding): Promise<void> {
+  private async refreshScript(
+    node: WidgetNode,
+    binding: DataBinding,
+    queueIfRunning = false,
+  ): Promise<void> {
     let job = this.scriptJobs.get(node.id);
     if (!job) {
-      job = { abort: new AbortController(), running: false };
+      job = { abort: new AbortController(), running: false, pending: false };
       this.scriptJobs.set(node.id, job);
     }
-    if (job.running) return;
+    if (job.running) {
+      // 变量变更触发的刷新在运行中标记待补跑，避免连续设变量或快切标签丢失最新状态；
+      // 周期定时器触发仍直接跳过，防止堆积。
+      if (queueIfRunning) job.pending = true;
+      return;
+    }
     const { signal } = job.abort;
     job.running = true;
     try {
@@ -320,6 +329,15 @@ export class DataRuntime {
         this.opts.onError?.(node.id, e instanceof Error ? e : new Error(String(e)));
     } finally {
       job.running = false;
+      if (
+        !signal.aborted &&
+        !this.disposed &&
+        job.pending &&
+        this.scriptJobs.get(node.id) === job
+      ) {
+        job.pending = false;
+        void this.refreshScript(node, binding, false);
+      }
     }
   }
 
@@ -410,12 +428,12 @@ export class DataRuntime {
     }
   }
 
-  /** 全局变量变更时，主动触发所有 script 模式节点重新求值 */
+  /** 全局变量变更时，主动触发所有 script 模式节点重新求值（若执行中则排队补跑一次最新快照） */
   refreshScripts(): void {
     if (this.disposed) return;
     this.opts.nodes.forEach((node) => {
       if (node.dataBinding && resolveDataBindingMode(node.dataBinding) === 'script') {
-        void this.refresh(node);
+        void this.refresh(node, { queueIfRunning: true });
       }
     });
   }

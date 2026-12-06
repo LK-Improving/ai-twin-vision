@@ -235,6 +235,20 @@ const navTabsSchema: ComponentConfigSchema = {
       default: ['综合总览', '招商引资', '环保监管', '安全生产', '经济运行'],
     },
     { key: 'activeIndex', label: '默认激活索引', type: 'number', default: 0 },
+    {
+      key: 'activeTab',
+      label: '当前激活标签（支持 {{ expr }}）',
+      type: 'string',
+      default: '',
+      placeholder: '如 {{ activePage }}',
+    },
+  ],
+  emits: [
+    {
+      name: 'change',
+      label: '切换标签',
+      payload: '{ index: number, tab: string }',
+    },
   ],
   actions: [
     {

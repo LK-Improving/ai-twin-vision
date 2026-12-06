@@ -85,6 +85,9 @@ export const SANDBOX_TIMEOUT = {
   script: 3000,
 } as const;
 
+/** 隔离 iframe + Worker 冷启动握手超时上限（毫秒），与脚本自身执行超时解耦 */
+export const SANDBOX_STARTUP_TIMEOUT = 5000;
+
 /**
  * 能力白名单：沙箱可请求的全部调用名。
  * 新增能力必须同时在这里登记并在 capabilities.ts 实现，否则运行期拒绝。

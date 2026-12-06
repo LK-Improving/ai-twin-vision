@@ -10,6 +10,7 @@ import {
 import { configurePure3D, frameModels, isPure3D } from '@/views/editor/utils/pure-3d';
 import { WidgetRenderer } from '@dt/widgets';
 import {
+  resolveDataBindingMode,
   resolveInitialStateVars,
   type AlertTriggeredPayload,
   type Cartographic,
@@ -31,7 +32,7 @@ import { useFullscreen } from '@/composables/useFullscreen';
 import { useToast } from '@/composables/useToast';
 import { EventRuntime } from './runtime/event-runtime';
 import { DataRuntime } from './runtime/data-runtime';
-import { resetScriptSandbox } from '@/sandbox';
+import { getScriptSandbox, resetScriptSandbox } from '@/sandbox';
 
 const route = useRoute();
 const router = useRouter();
@@ -281,6 +282,14 @@ async function loadScene(): Promise<void> {
     const map = new Map<string, WidgetNode>();
     flatNodes.value.forEach((n) => map.set(n.id, n));
     nodes.value = map;
+
+    // 若场景包含脚本绑定，在三维引擎初始化前提前后台预热隔离 Worker，规避高 CPU 负载下的首次冷启动超时
+    const scriptNodeCount = flatNodes.value.filter(
+      (n) => n.dataBinding && resolveDataBindingMode(n.dataBinding) === 'script',
+    ).length;
+    if (scriptNodeCount > 0) {
+      getScriptSandbox().warmup(Math.min(2, scriptNodeCount));
+    }
 
     await initViewer();
     if (unmounted) return;

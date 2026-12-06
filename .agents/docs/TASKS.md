@@ -74,6 +74,15 @@
 - 实测验证：`pnpm openapi:check`（57 路径 / 80 操作一致）、`pnpm typecheck` 全通过、`@dt/builder` 单测 21 文件 111 通过、`@dt/widget-server` AI/Scene 单测 6 套 131 通过（1 跳过）；Playwright 真实联调 `e2e/scene-p2.spec.ts` 1 项通过，回归 `e2e/scene-p1.spec.ts` + `e2e/widget-clipping.spec.ts` 9 项通过。
 - 未验证边界：浏览器联调采用 `planner=rule`，未调用外部真实 LLM / 视觉模型；SwiftShader 软件渲染满载下 `dataScript` 独占 Worker 首次冷启动会触发 1000ms 超时（P2-11 验证 `ctx.vars` 联动时关闭了测试场景的三维引擎）。
 
+## 场景生成与编辑器体验重构 · P3（2026-12-06）
+
+聚焦编辑器与联动体验深化，交付三项能力，详录见[场景生成与编辑器体验重构-P3验收.md](场景生成与编辑器体验重构-P3验收.md)：
+
+- **场景全局变量 `stateVars` 可视化管理与多页/多视角联动**：新增 `StateVarsPanel`（变量增删改、类型切换、多页预设 `activePage`、纳入撤销栈）、`WidgetNode.visibleExpr` 条件显隐（运行态隐藏 / 编辑态半透明角标）、`NavTabs` 自定义 `dt-widget-event` 冒泡与 `EventRuntime` 事件 `payload` 透传 / `SET_VARIABLE` 模板求值，以及 `EventOrchestrationPanel` 一键多页绑定与 `targetId` 修复。
+- **数据面板 CodeMirror 6 替换**：将 `DataBindingPanel` 的 JS 脚本与转换脚本输入框升级为 `@dt/code-editor`（CodeMirror 6，补齐原生 placeholder 与无障碍标签），新增「全局变量」脚本模板，并在面板试跑时注入 `stateVars`。
+- **Worker 沙箱冷启动与预热池优化**：在 `@dt/data-processor` 中通过 `ready` 握手将冷启动初始化保护（`SANDBOX_STARTUP_TIMEOUT = 5000ms`）与脚本执行超时（`1000ms`）解耦，引入纯净预热待命池（`poolSize = 2`，执行完毕一律销毁、仅 `dataScript` 正常成功时异步补新）并在 `PreviewView` 提前 `warmup()`、`EditorView` 卸载/切场景释放，解决三维渲染满载下的首次冷启动误超时且零跨脚本污染。
+- **审查修复与实测验证**：完成独立代码审查并修复 10 项边界缺陷（编辑态实时脚本随 `stateVars` 联动刷新、Yjs 协同清空 `visibleExpr` 同步、容器嵌套 `NavTabs` 事件归属、并发 `refreshScripts` 排队补跑、CodeMirror 切节点撤销与编辑器快捷键冲突、JSON 本地草稿与重名/保留字校验等）。全仓 8 个工程 + `typecheck:e2e` 类型检查通过；`@dt/data-processor` 3 文件 26 项通过、`@dt/builder` 22 文件 120 项通过；Chromium 真实浏览器 E2E（`e2e/scene-p3.spec.ts` + `e2e/scene-p1.spec.ts` + `e2e/widget-clipping.spec.ts`）12 项全部通过（46.2s）。
+
 ## 每轮交付与下一步
 
 1. 确认用户路径、范围和验收标准，记录修改前基线。

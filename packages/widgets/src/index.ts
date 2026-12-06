@@ -14,6 +14,7 @@ export type { WidgetDefinition, WidgetGroup } from './registry';
 export { default as WidgetRenderer } from './runtime/WidgetRenderer.vue';
 export {
   evaluateStateExpr,
+  evaluateVisibleExpr,
   resolveTemplateValue,
   resolveTemplateProps,
 } from './runtime/state-expr';

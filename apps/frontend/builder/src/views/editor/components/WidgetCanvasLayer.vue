@@ -36,8 +36,9 @@ const { scriptCanvasEnabled, scriptCanvasData, scriptCanvasErrors, previewMode, 
   storeToRefs(store);
 const pageStateVars = computed(() => resolveInitialStateVars(page.value));
 const activeScripts = new Map<string, string>();
+const scriptNodes = new Map<string, WidgetNode>();
 const scriptRuntime = new DataRuntime({
-  nodes: new Map(),
+  nodes: scriptNodes,
   request: async () => {
     throw new Error('画布脚本不支持网络请求');
   },
@@ -50,6 +51,7 @@ const scriptRuntime = new DataRuntime({
 function stopScript(id: string): void {
   scriptRuntime.stop(id);
   activeScripts.delete(id);
+  scriptNodes.delete(id);
   scriptCanvasData.value.delete(id);
   scriptCanvasErrors.value.delete(id);
 }
@@ -58,6 +60,12 @@ watch(sceneId, () => {
   scriptCanvasEnabled.value = false;
   activeScripts.forEach((_, id) => stopScript(id));
 });
+watch(
+  () => JSON.stringify(pageStateVars.value),
+  () => {
+    if (activeScripts.size > 0) scriptRuntime.refreshScripts();
+  },
+);
 watch(
   () => {
     const list: Array<{ node: WidgetNode; key: string }> = [];
@@ -81,7 +89,9 @@ watch(
     for (const { node, key } of list) {
       if (activeScripts.has(node.id)) continue;
       activeScripts.set(node.id, key);
-      scriptRuntime.bind({ ...node, props: {}, dataBinding: JSON.parse(key) });
+      const boundNode: WidgetNode = { ...node, props: {}, dataBinding: JSON.parse(key) };
+      scriptNodes.set(node.id, boundNode);
+      scriptRuntime.bind(boundNode);
     }
   },
   { flush: 'post' },
@@ -89,6 +99,8 @@ watch(
 
 onBeforeUnmount(() => {
   scriptRuntime.dispose();
+  activeScripts.clear();
+  scriptNodes.clear();
   scriptCanvasEnabled.value = false;
   scriptCanvasData.value.clear();
   scriptCanvasErrors.value.clear();

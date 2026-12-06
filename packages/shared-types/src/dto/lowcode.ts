@@ -147,6 +147,8 @@ export interface WidgetNode {
   /** 数据绑定 */
   dataBinding?: DataBinding;
   visible?: boolean;
+  /** 条件显隐表达式（基于 stateVars，如 `activePage === '环保监管'` 或 `{{ activeTab === 1 }}`） */
+  visibleExpr?: string;
   locked?: boolean;
   /** 容器类组件的子节点 */
   children?: WidgetNode[];

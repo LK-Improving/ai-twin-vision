@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 const props = defineProps<{
   config?: Record<string, unknown>;
@@ -7,6 +7,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{ (e: 'change', index: number, tab: string): void }>();
 
+const rootRef = ref<HTMLElement | null>(null);
 const c = computed(() => props.config ?? {});
 const tabs = computed<string[]>(() => {
   const t = c.value.tabs;
@@ -18,20 +19,46 @@ const tabs = computed<string[]>(() => {
       .filter(Boolean);
   return ['综合总览', '招商引资', '环保监管', '安全生产', '经济运行'];
 });
-const activeIndex = ref(Number(c.value.activeIndex ?? 0));
-const active = computed(() => tabs.value[activeIndex.value] ?? tabs.value[0]);
+
+function resolveConfiguredIndex(): number {
+  if (typeof c.value.activeTab === 'string' && c.value.activeTab.trim()) {
+    const byName = tabs.value.indexOf(c.value.activeTab.trim());
+    if (byName >= 0) return byName;
+  }
+  const idx = Number(c.value.activeIndex ?? 0);
+  if (Number.isFinite(idx) && idx >= 0 && idx < tabs.value.length) return Math.floor(idx);
+  return 0;
+}
+
+const activeIndex = ref(resolveConfiguredIndex());
+
+watch(
+  () => [c.value.activeIndex, c.value.activeTab, tabs.value.join('|')],
+  () => {
+    activeIndex.value = resolveConfiguredIndex();
+  },
+);
 
 function select(i: number) {
+  const tab = tabs.value[i] ?? '';
   activeIndex.value = i;
-  emit('change', i, tabs.value[i]);
+  emit('change', i, tab);
+  // 向上冒泡自定义组件事件，由 EventRuntime 统一捕获并驱动多页 / 多视角联动
+  rootRef.value?.dispatchEvent(
+    new CustomEvent('dt-widget-event', {
+      bubbles: true,
+      detail: { event: 'change', payload: { index: i, tab } },
+    }),
+  );
 }
 </script>
 
 <template>
-  <div class="dt-nav-tabs">
+  <div ref="rootRef" class="dt-nav-tabs">
     <button
       v-for="(tab, i) in tabs"
       :key="tab"
+      type="button"
       class="dt-nav-tabs__item"
       :class="{ active: i === activeIndex }"
       @click="select(i)"

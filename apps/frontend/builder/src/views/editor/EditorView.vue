@@ -13,6 +13,7 @@ import SceneCanvas from './components/SceneCanvas.vue';
 import PropertyPanel from './components/PropertyPanel.vue';
 import { useEditorStore } from '@/stores/editor';
 import { useToast } from '@/composables/useToast';
+import { resetScriptSandbox } from '@/sandbox';
 import BaseTabs from '@/components/ui/BaseTabs.vue';
 import SpinnerBox from '@/components/ui/SpinnerBox.vue';
 import IconBase from '@/components/ui/IconBase.vue';
@@ -74,6 +75,7 @@ let loadSeq = 0;
 async function openSceneWithCollab(id: string): Promise<void> {
   const seq = ++loadSeq;
   store.stopCollab();
+  resetScriptSandbox();
   await store.loadScene(id);
   // 异步加载期间若已卸载或切换到了其他场景，直接放弃启动协同会话，避免泄漏与串场
   if (unmounted || seq !== loadSeq) return;
@@ -97,6 +99,7 @@ onBeforeUnmount(() => {
   unmounted = true;
   loadSeq += 1;
   store.stopCollab();
+  resetScriptSandbox();
   store.stopAutoSave();
   store.uninstallGuard();
   window.removeEventListener('keydown', onKeydown);
@@ -113,14 +116,14 @@ function isEditingTarget(e: KeyboardEvent): boolean {
 
 function onKeydown(e: KeyboardEvent): void {
   const mod = e.ctrlKey || e.metaKey;
-  // 输入框内只拦截保存，避免影响输入
-  if (isEditingTarget(e) && !mod) return;
-
+  // 输入框与代码编辑器内仅允许触发全局保存，其余 Ctrl+A / Ctrl+Z / Ctrl+D / Delete 等全部留给输入控件本身
   if (mod && e.key.toLowerCase() === 's') {
     e.preventDefault();
     void store.save();
     return;
   }
+  if (isEditingTarget(e)) return;
+
   if (mod && e.key.toLowerCase() === 'z') {
     e.preventDefault();
     if (e.shiftKey) store.redo();
@@ -194,6 +197,7 @@ watch(sceneId, (id) => {
   } else {
     loadSeq += 1;
     store.stopCollab();
+    resetScriptSandbox();
   }
 });
 </script>

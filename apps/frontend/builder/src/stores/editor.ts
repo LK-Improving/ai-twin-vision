@@ -19,6 +19,7 @@ import type {
   WidgetNode,
   WidgetRect,
   PageSchema,
+  PageVariable,
   EventBinding,
   EventAction,
   ComponentType as ComponentTypeEnum,
@@ -28,6 +29,7 @@ import {
   ComponentType,
   DEFAULT_ENGINE_CONFIG,
   ActionType,
+  resolveInitialStateVars,
 } from '@dt/shared-types';
 import { getWidget } from '@dt/widgets';
 import { useUndoRedo } from '@/composables/useUndoRedo';
@@ -1211,6 +1213,125 @@ export const useEditorStore = defineStore('editor', () => {
     commit('action-move');
   }
 
+  // -------------------------------------------------------------- 场景全局变量（stateVars）
+  const resolvedStateVars = computed<Record<string, unknown>>(() =>
+    resolveInitialStateVars(page.value),
+  );
+
+  function ensureStateVarContainers(): {
+    variables: PageVariable[];
+    stateVars: Record<string, unknown>;
+  } {
+    if (!Array.isArray(page.value.variables)) page.value.variables = [];
+    if (
+      !page.value.stateVars ||
+      typeof page.value.stateVars !== 'object' ||
+      Array.isArray(page.value.stateVars)
+    ) {
+      page.value.stateVars = {};
+    }
+    return { variables: page.value.variables, stateVars: page.value.stateVars };
+  }
+
+  /** 新增或更新场景全局变量（同步写入 variables 元信息与 stateVars 初值表，纳入撤销栈） */
+  function upsertStateVar(variable: PageVariable, prevKey?: string): boolean {
+    const key = variable.key.trim();
+    if (!key) return false;
+    const { variables, stateVars } = ensureStateVarContainers();
+    const oldKey = prevKey?.trim();
+    if (oldKey && oldKey !== key) {
+      page.value.variables = variables.filter((item) => item.key !== oldKey);
+      delete stateVars[oldKey];
+    }
+    const list = page.value.variables!;
+    const idx = list.findIndex((item) => item.key === key);
+    const nextItem: PageVariable = {
+      key,
+      label: variable.label?.trim() || undefined,
+      type: variable.type,
+      defaultValue: deepClone(variable.defaultValue),
+    };
+    if (idx >= 0) list.splice(idx, 1, nextItem);
+    else list.push(nextItem);
+    page.value.stateVars = { ...stateVars, [key]: deepClone(variable.defaultValue) };
+    // 离散增改不设固定 mergeKey，避免 600ms 内连续添加/修改不同变量被折叠成单条撤销
+    commit();
+    return true;
+  }
+
+  /** 更新单个场景变量的当前/初始值（编辑态实时预览联动；按变量 key 隔离撤销合并窗口） */
+  function setStateVarValue(key: string, value: unknown): void {
+    const k = key.trim();
+    if (!k) return;
+    const { variables, stateVars } = ensureStateVarContainers();
+    const existing = variables.find((item) => item.key === k);
+    if (existing) {
+      existing.defaultValue = deepClone(value);
+    } else {
+      const inferredType: PageVariable['type'] =
+        typeof value === 'number'
+          ? 'number'
+          : typeof value === 'boolean'
+            ? 'boolean'
+            : typeof value === 'object' && value !== null
+              ? 'object'
+              : 'string';
+      variables.push({ key: k, type: inferredType, defaultValue: deepClone(value) });
+    }
+    page.value.stateVars = { ...stateVars, [k]: deepClone(value) };
+    commit(`state-var-val:${k}`);
+  }
+
+  /** 删除场景全局变量（同步清理 variables 与 stateVars；离散删除不合并历史） */
+  function removeStateVar(key: string): void {
+    const k = key.trim();
+    if (!k) return;
+    const { variables, stateVars } = ensureStateVarContainers();
+    page.value.variables = variables.filter((item) => item.key !== k);
+    const next = { ...stateVars };
+    delete next[k];
+    page.value.stateVars = next;
+    commit();
+  }
+
+  /**
+   * 原子操作：为导航标签节点一键配置多页变量绑定（变量创建 + activeTab 双向绑定 + change 事件），
+   * 统一收拢为单条撤销记录。
+   */
+  function quickBindNavTabsVariable(
+    nodeId: string,
+    varKey = 'activePage',
+    defaultTab = '综合总览',
+  ): void {
+    const node = findNode(page.value.nodes, nodeId);
+    if (!node) return;
+    const { variables, stateVars } = ensureStateVarContainers();
+    if (!Object.prototype.hasOwnProperty.call(resolvedStateVars.value, varKey)) {
+      variables.push({
+        key: varKey,
+        label: '当前页面/专题',
+        type: 'string',
+        defaultValue: defaultTab,
+      });
+      page.value.stateVars = { ...stateVars, [varKey]: defaultTab };
+    }
+    node.props = { ...(node.props ?? {}), activeTab: `{{ ${varKey} }}` };
+    const binding: EventBinding = {
+      id: uid('ev'),
+      sourceId: nodeId,
+      event: 'change',
+      enabled: true,
+      actions: [
+        makeAction({
+          type: ActionType.SET_VARIABLE,
+          params: { variable: varKey, value: '{{ data.tab }}' },
+        }),
+      ],
+    };
+    page.value.events.push(binding);
+    commit();
+  }
+
   // -------------------------------------------------------------- 选中/视图
   function selectNodes(ids: string[]): void {
     selectedIds.value = [...ids];
@@ -1540,6 +1661,11 @@ export const useEditorStore = defineStore('editor', () => {
     updateEventAction,
     removeEventAction,
     moveEventAction,
+    resolvedStateVars,
+    upsertStateVar,
+    setStateVarValue,
+    removeStateVar,
+    quickBindNavTabsVariable,
     selectNodes,
     clearSelection,
     setActiveRightTab,

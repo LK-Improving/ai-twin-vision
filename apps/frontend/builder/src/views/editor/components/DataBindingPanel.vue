@@ -9,6 +9,7 @@ import { http } from '@/services/request';
 import { storeToRefs } from 'pinia';
 import { useEditorStore } from '@/stores/editor';
 import { getWidget } from '@dt/widgets';
+import { CodeEditor } from '@dt/code-editor';
 import {
   ComponentType,
   resolveDataBindingMode,
@@ -90,13 +91,19 @@ function setMode(value: string | number | null): void {
   commit();
 }
 
-function insertTemplate(template: 'clock' | 'counter'): void {
+function insertTemplate(template: 'clock' | 'counter' | 'stateVar'): void {
   const key = node.value?.type === ComponentType.METRIC_CARD ? 'value' : 'text';
-  binding.value.script =
-    template === 'clock'
-      ? `return { ${key}: formatDate(ctx.now, 'YYYY-MM-DD HH:mm:ss') };`
-      : `return { ${key}: (ctx.prev?.${key} ?? 0) + 1 };`;
-  binding.value.refreshInterval = 1000;
+  if (template === 'clock') {
+    binding.value.script = `return { ${key}: formatDate(ctx.now, 'YYYY-MM-DD HH:mm:ss') };`;
+    binding.value.refreshInterval = 1000;
+  } else if (template === 'counter') {
+    binding.value.script = `return { ${key}: (ctx.prev?.${key} ?? 0) + 1 };`;
+    binding.value.refreshInterval = 1000;
+  } else {
+    const firstVar = Object.keys(store.resolvedStateVars)[0] ?? 'activePage';
+    binding.value.script = `return { ${key}: String(ctx.vars.${firstVar} ?? '默认') };`;
+    binding.value.refreshInterval = 0;
+  }
   commit();
 }
 
@@ -169,6 +176,7 @@ async function preview(): Promise<void> {
   const runtime = new DataRuntime({
     nodes: new Map([[sample.id, sample]]),
     request: (url, method, body) => (method === 'POST' ? http.post(url, body) : http.get(url)),
+    getVars: () => store.resolvedStateVars,
     onError: (_, error) => {
       failure = error.message;
     },
@@ -257,13 +265,18 @@ async function preview(): Promise<void> {
 
       <div v-if="mode === 'script'" class="dp-section">
         <h4>JS 脚本</h4>
-        <div class="dp-row">
+        <div class="dp-row dp-tpl-row">
           <BaseButton size="sm" @click="insertTemplate('clock')">实时时钟</BaseButton>
           <BaseButton size="sm" @click="insertTemplate('counter')">递增计数</BaseButton>
+          <BaseButton size="sm" @click="insertTemplate('stateVar')">全局变量</BaseButton>
         </div>
-        <BaseTextarea
+        <CodeEditor
+          :key="`script-${node.id}`"
+          data-testid="data-script-editor"
+          aria-label="JS 脚本编辑器"
           :model-value="binding.script ?? ''"
-          :rows="6"
+          language="javascript"
+          height="156px"
           placeholder="return { text: formatDate(ctx.now) };"
           @update:model-value="
             (v) => {
@@ -273,7 +286,8 @@ async function preview(): Promise<void> {
           "
         />
         <p class="dp-example">
-          使用 return 返回数据。可用 ctx.now、ctx.prev、formatDate；不支持网络或跨组件访问。
+          使用 return 返回数据。可用
+          ctx.now、ctx.prev、ctx.vars、formatDate；不支持网络或跨组件访问。
         </p>
         <label class="dp-row">
           <BaseSwitch v-model="store.scriptCanvasEnabled" />
@@ -352,13 +366,17 @@ async function preview(): Promise<void> {
         </div>
         <div v-if="mode !== 'script'" class="dp-row col">
           <span>转换脚本（沙箱执行，入参 data）</span>
-          <BaseTextarea
+          <CodeEditor
+            :key="`transform-${node.id}`"
+            data-testid="transform-script-editor"
+            aria-label="转换脚本编辑器"
             :model-value="binding.transformScript ?? ''"
-            :rows="4"
-            placeholder="return { list: data.items.map(i=>({...})) }"
+            language="javascript"
+            height="120px"
+            placeholder="return { list: data.items.map(i => ({ ...i })) };"
             @update:model-value="
-              (v: string | number | null) => {
-                binding.transformScript = String(v ?? '');
+              (v) => {
+                binding.transformScript = v;
                 commit();
               }
             "
@@ -408,6 +426,9 @@ async function preview(): Promise<void> {
 .dp-row.col {
   flex-direction: column;
   align-items: stretch;
+}
+.dp-tpl-row {
+  flex-wrap: wrap;
 }
 .dp-row > span:first-child {
   width: 84px;

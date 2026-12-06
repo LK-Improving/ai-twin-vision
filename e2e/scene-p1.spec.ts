@@ -238,10 +238,12 @@ test('数据面板报告语法错误的源码行号，修正后可重新试跑',
   const panel = page.locator('.data-panel');
   await panel.getByRole('button', { name: '预览数据' }).click();
   await expect(panel.getByRole('alert')).toHaveText(/第 2 行：SyntaxError/);
-  await panel
-    .locator('textarea')
-    .first()
-    .fill('const value = await Promise.resolve(7);\nreturn { text: value };');
+  const editor = panel.locator('[data-testid="data-script-editor"] .cm-content');
+  await editor.click();
+  await page.keyboard.press('Control+a');
+  await page.keyboard.insertText(
+    'const value = await Promise.resolve(7);\nreturn { text: value };',
+  );
   await panel.getByRole('button', { name: '预览数据' }).click();
   await expect(panel.getByRole('alert')).toHaveCount(0);
   await expect(panel.locator('textarea[readonly]')).toHaveValue(/"text": 7/);

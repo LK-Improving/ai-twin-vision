@@ -4,7 +4,7 @@ import type { WidgetNode } from '@dt/shared-types';
 defineOptions({ name: 'WidgetRenderer' });
 import { ComponentType, resolveDataBindingMode } from '@dt/shared-types';
 import { getWidget } from '../registry';
-import { resolveTemplateProps } from './state-expr';
+import { evaluateVisibleExpr, resolveTemplateProps } from './state-expr';
 
 const props = defineProps<{
   node: WidgetNode;
@@ -74,6 +74,9 @@ const widgetData = computed(() => {
   return value;
 });
 
+/** 基于 stateVars 与 node.visibleExpr 判定当前节点是否应显示 */
+const exprVisible = computed(() => evaluateVisibleExpr(props.node.visibleExpr, props.stateVars));
+
 /** 由 rect 生成绝对定位样式，并叠加 style 覆盖与 visible */
 const style = computed<Record<string, string>>(() => {
   const r = props.node.rect ?? { x: 0, y: 0, width: 100, height: 100 };
@@ -89,7 +92,9 @@ const style = computed<Record<string, string>>(() => {
         zIndex: String(r.zIndex ?? 1),
       };
   if (r.rotate) s.transform = `rotate(${r.rotate}deg)`;
-  if (props.node.visible === false) s.display = 'none';
+  if (props.node.visible === false || (props.runtime && !exprVisible.value)) {
+    s.display = 'none';
+  }
   const override = props.node.style ?? {};
   for (const [k, v] of Object.entries(override)) s[k] = String(v);
   return s;
@@ -102,21 +107,38 @@ const hasContainerChildren = computed(
 </script>
 
 <template>
-  <div v-if="comp" :style="style" class="dt-widget">
+  <div
+    v-if="comp"
+    :style="style"
+    class="dt-widget"
+    :class="{ 'dt-widget--cond-hidden': !runtime && !exprVisible }"
+  >
     <component :is="comp" :config="mergedProps" :data="widgetData">
       <template v-if="hasContainerChildren">
-        <WidgetRenderer
+        <div
           v-for="child in node.children"
           :key="child.id"
-          :node="child"
-          :runtime="runtime"
-          :data="runtime ? child.props?.__data : undefined"
-          :binding-data="bindingData"
-          :binding-errors="bindingErrors"
-          :state-vars="stateVars"
-        />
+          class="dt-widget-child-slot"
+          :data-node-id="runtime ? child.id : undefined"
+        >
+          <WidgetRenderer
+            :node="child"
+            :runtime="runtime"
+            :data="runtime ? child.props?.__data : undefined"
+            :binding-data="bindingData"
+            :binding-errors="bindingErrors"
+            :state-vars="stateVars"
+          />
+        </div>
       </template>
     </component>
+    <span
+      v-if="!runtime && !exprVisible"
+      class="dt-widget__cond-badge"
+      :title="`条件显隐为假：${node.visibleExpr}`"
+    >
+      条件隐藏
+    </span>
     <span
       v-if="bindingErrors?.has(node.id)"
       class="dt-widget__script-error"
@@ -134,6 +156,25 @@ const hasContainerChildren = computed(
 <style scoped>
 .dt-widget {
   box-sizing: border-box;
+}
+.dt-widget-child-slot {
+  display: contents;
+}
+.dt-widget--cond-hidden {
+  opacity: 0.35;
+}
+.dt-widget__cond-badge {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  z-index: 2;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px dashed rgba(148, 163, 184, 0.7);
+  color: #cbd5e1;
+  font: 11px/1.5 sans-serif;
+  pointer-events: none;
 }
 .dt-widget__script-error {
   position: absolute;

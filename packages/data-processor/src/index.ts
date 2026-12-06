@@ -22,7 +22,12 @@ export {
   jsonSafe,
   type CapabilityHost,
 } from './capabilities';
-export { CAPABILITY_ALLOWLIST, SANDBOX_TIMEOUT, type SandboxKind } from './protocol';
+export {
+  CAPABILITY_ALLOWLIST,
+  SANDBOX_STARTUP_TIMEOUT,
+  SANDBOX_TIMEOUT,
+  type SandboxKind,
+} from './protocol';
 
 /**
  * 脚本可调用能力的权威清单（编辑器提示与文档共用，避免说明与实现漂移）。

@@ -364,3 +364,23 @@ export function resolveTemplateProps(
   if (!vars) return props;
   return resolveTemplateValue(props, vars) as Record<string, unknown>;
 }
+
+/**
+ * 评估节点条件显隐表达式（visibleExpr）。
+ * - 空表达式默认可见（true）；
+ * - 支持纯表达式（如 `activePage === '环保监管'`）与带 `{{ }}` 的写法；
+ * - 表达式语法不完整或求值失败时回退为 true，避免编辑途中组件意外消失。
+ */
+export function evaluateVisibleExpr(
+  expr: string | undefined,
+  vars?: Record<string, unknown>,
+): boolean {
+  const raw = expr?.trim();
+  if (!raw || !vars) return true;
+  const unwrapped = SINGLE_MUSTACHE_RE.exec(raw);
+  const target = unwrapped ? unwrapped[1].trim() : raw;
+  if (!target) return true;
+  const res = evaluateStateExpr(target, vars);
+  if (!res.ok) return true;
+  return Boolean(res.value);
+}
