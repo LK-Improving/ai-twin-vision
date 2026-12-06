@@ -426,9 +426,55 @@ describe('SceneCollabSession（Yjs 场景节点属性多人协同）', () => {
     expect(storeA.page.nodes[0].props).toMatchObject({ title: '发电量', color: '#51cf66' });
     expect(storeB.page.nodes[0].props).toMatchObject({ title: '发电量', color: '#51cf66' });
 
+    // 删除本地选中节点时向其他连接清除 awareness。
+    storeA.selectNodes(['w-node-1']);
+    expect(storeB.collabMembers.find((m) => m.clientId === 'eA')?.selectedNodeId).toBe('w-node-1');
+    storeA.removeNodes(['w-node-1']);
+    expect(storeB.collabMembers.find((m) => m.clientId === 'eA')?.selectedNodeId).toBeNull();
+
     storeA.stopCollab();
     storeB.stopCollab();
     expect(storeA.collabStatus).toBe('idle');
+  });
+
+  it('首次删除历史字段映射会同步给在线和稍后加入的编辑器，且可撤销', async () => {
+    const hub = new MockCollabHub();
+    const stores = ['mapA', 'mapB', 'mapC'].map((id) => {
+      const store = useEditorStore(createPinia());
+      store.sceneId = SCENE_ID;
+      store.page.nodes = [
+        {
+          id: 'mapped',
+          type: 'METRIC_CARD',
+          name: '指标',
+          rect: { x: 0, y: 0, width: 100, height: 100 },
+          props: {},
+          dataBinding: { mode: 'static', fieldMap: { data: 'payload' } },
+        },
+      ];
+      return {
+        store,
+        transport: hub.createClientTransport({ clientId: id, userId: id, username: id }),
+      };
+    });
+    const [a, b, c] = stores;
+    try {
+      await a.store.startCollab(SCENE_ID, a.transport);
+      await b.store.startCollab(SCENE_ID, b.transport);
+      a.store.updateNode('mapped', { dataBinding: { mode: 'static', fieldMap: {} } });
+      expect(a.store.page.nodes[0].dataBinding?.fieldMap?.data).toBeUndefined();
+      expect(b.store.page.nodes[0].dataBinding?.fieldMap?.data).toBeUndefined();
+      await c.store.startCollab(SCENE_ID, c.transport);
+      expect(c.store.page.nodes[0].dataBinding?.fieldMap?.data).toBeUndefined();
+      a.store.undo();
+      for (const { store } of stores)
+        expect(store.page.nodes[0].dataBinding?.fieldMap).toEqual({ data: 'payload' });
+      a.store.redo();
+      for (const { store } of stores)
+        expect(store.page.nodes[0].dataBinding?.fieldMap?.data).toBeUndefined();
+    } finally {
+      for (const { store } of stores) store.stopCollab();
+    }
   });
 
   it('CR 回归：整包表单 diff 过滤、样式键删除与单包合并发送不互相覆盖', async () => {

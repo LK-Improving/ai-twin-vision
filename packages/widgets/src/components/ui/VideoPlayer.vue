@@ -39,6 +39,7 @@ onBeforeUnmount(() => {
       controls
       playsinline
     ></video>
+    <img v-else-if="poster" class="dt-video__el" :src="poster" alt="视频封面" />
     <div v-else class="dt-video__placeholder">未配置视频源</div>
     <div v-if="src && isHls" class="dt-video__hint">HLS 需浏览器或 hls.js 支持</div>
   </div>

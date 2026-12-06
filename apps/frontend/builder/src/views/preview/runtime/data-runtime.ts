@@ -5,9 +5,9 @@
  * 1. 静态数据 staticData —— 直接返回，不发起请求。
  * 2. 数据源 dataSourceId —— 轮询平台代理接口 /data-sources/:id/query。
  * 3. IoT 设备 deviceId + propertyCode —— 实时通道优先（/socket.io 推送），
- *    未连接或重连失败时自动降级为轮询 /devices/:id/properties/:code/latest。
+ *    未连接或重连失败时自动降级为轮询 /devices/:id/properties/latest?propertyCode=… 。
  */
-import type { DataBinding, WidgetNode } from '@dt/shared-types';
+import { resolveDataBindingMode, type DataBinding, type WidgetNode } from '@dt/shared-types';
 import { getScriptSandbox, type ScriptSandbox } from '@/sandbox';
 import { resolveField } from './event-runtime';
 
@@ -39,6 +39,9 @@ export interface DataRuntimeOptions {
   onChange?: (nodeId: string, data: unknown) => void;
   /** 异常回调 */
   onError?: (nodeId: string, error: Error) => void;
+  onErrorCleared?: (nodeId: string) => void;
+  /** 场景级全局变量只读快照（注入 script 模式的 ctx.vars） */
+  getVars?: () => Record<string, unknown>;
 }
 
 /** 节点运行时数据挂载点，组件通过 props.__data 读取 */
@@ -47,6 +50,15 @@ export const DATA_KEY = '__data';
 export class DataRuntime {
   private opts: DataRuntimeOptions;
   private timers = new Map<string, number>();
+  private scriptJobs = new Map<
+    string,
+    { abort: AbortController; running: boolean; prev?: unknown }
+  >();
+
+  /** 脚本成功后恢复节点状态，即使结果没有变化。 */
+  private clearError(nodeId: string): void {
+    this.opts.onErrorCleared?.(nodeId);
+  }
   /** 节点 id → 最近一次数据，避免无变化时重复触发 */
   private lastData = new Map<string, string>();
   /** 实时通道（PreviewView 通过 attachRealtime 注入） */
@@ -115,9 +127,7 @@ export class DataRuntime {
       return;
     }
     // 无点位明细（如仅状态变化）：按设备维度重新拉取最新值
-    this.opts.nodes.forEach((node) => {
-      if (node.dataBinding?.deviceId === msg.deviceId) void this.refresh(node);
-    });
+    this.deviceIndex.get(msg.deviceId)?.forEach((node) => void this.refresh(node));
   }
 
   /** 推送通道断开 → 全部设备节点回退轮询；恢复 → 停轮询、重订阅、立即拉取 */
@@ -181,18 +191,29 @@ export class DataRuntime {
 
   /** 为单个节点启动数据刷新（IoT 绑定优先走推送，否则按 refreshInterval 轮询，默认 5s） */
   bind(node: WidgetNode): void {
-    const binding = node.dataBinding;
-    if (!binding) return;
     this.stop(node.id);
-
-    // 静态数据：立即注入一次即可（同样经字段映射与转换脚本，与编辑器预览行为一致）
-    if (binding.staticData !== undefined && !binding.dataSourceId && !binding.deviceId) {
+    const binding = node.dataBinding;
+    if (!binding || this.disposed) return;
+    const mode = resolveDataBindingMode(binding);
+    if (mode === 'script') {
+      const interval = binding.refreshInterval ?? 0;
+      void this.refresh(node);
+      if (Number.isFinite(interval) && interval > 0) {
+        this.startPolling(node, Math.min(2_147_483_647, Math.max(200, interval)));
+      }
+      return;
+    }
+    if (
+      mode === 'static' ||
+      (mode === 'device' && !binding.deviceId) ||
+      (mode === 'dataSource' && !binding.dataSourceId)
+    ) {
       void this.refresh(node);
       return;
     }
 
     // IoT 设备绑定：登记到推送订阅表；通道在线时改为推送驱动（仅拉一次初始值）
-    if (binding.deviceId) {
+    if (mode === 'device') {
       this.trackDeviceNode(node, binding);
       if (this.realtime?.connected) {
         void this.refresh(node);
@@ -232,25 +253,73 @@ export class DataRuntime {
   /** 手动刷新单个节点 */
   async refresh(node: WidgetNode): Promise<void> {
     const binding = node.dataBinding;
-    if (!binding) return;
+    if (!binding || this.disposed) return;
+    const mode = resolveDataBindingMode(binding);
+    if (mode === 'script') {
+      await this.refreshScript(node, binding);
+      return;
+    }
     try {
       let raw: unknown;
-      if (binding.dataSourceId) {
-        raw = await this.opts.request(`/data-sources/${binding.dataSourceId}/query`, 'POST', {
-          // 供后端按映射裁剪返回字段，未实现时返回全量亦可
-          fieldMap: binding.fieldMap ?? {},
-        });
-      } else if (binding.deviceId) {
-        const seg = binding.propertyCode ? `/${binding.propertyCode}` : '';
-        raw = await this.opts.request(`/devices/${binding.deviceId}/properties${seg}/latest`);
+      if (mode === 'dataSource') {
+        if (!binding.dataSourceId) throw new Error('请选择数据源');
+        raw = await this.opts.request(
+          `/data-sources/${encodeURIComponent(binding.dataSourceId)}/query`,
+          'POST',
+          {
+            // 供后端按映射裁剪返回字段，未实现时返回全量亦可
+            fieldMap: binding.fieldMap ?? {},
+          },
+        );
+      } else if (mode === 'device') {
+        if (!binding.deviceId) throw new Error('请输入设备 ID');
+        const query = binding.propertyCode
+          ? `?${new URLSearchParams({ propertyCode: binding.propertyCode })}`
+          : '';
+        raw = await this.opts.request(
+          `/devices/${encodeURIComponent(binding.deviceId)}/properties/latest${query}`,
+        );
       } else {
         raw = binding.staticData;
       }
       const mapped = this.mapFields(raw, binding);
-      const transformed = await this.runTransform(mapped, binding);
-      this.applyData(node, transformed);
+      const transformed = await this.runTransform(mapped, binding, node.id);
+      if (!this.disposed) this.applyData(node, transformed);
     } catch (e) {
       this.opts.onError?.(node.id, e instanceof Error ? e : new Error(String(e)));
+    }
+  }
+
+  private async refreshScript(node: WidgetNode, binding: DataBinding): Promise<void> {
+    let job = this.scriptJobs.get(node.id);
+    if (!job) {
+      job = { abort: new AbortController(), running: false };
+      this.scriptJobs.set(node.id, job);
+    }
+    if (job.running) return;
+    const { signal } = job.abort;
+    job.running = true;
+    try {
+      const res = this.opts.getVars
+        ? await this.sandbox.runDataScript(
+            binding.script ?? '',
+            job.prev,
+            signal,
+            this.opts.getVars(),
+          )
+        : await this.sandbox.runDataScript(binding.script ?? '', job.prev, signal);
+      if (signal.aborted) return;
+      if (!res.ok) throw new Error(res.error ?? '脚本执行失败');
+      if (res.value === undefined) throw new Error('脚本必须通过 return 返回数据');
+      const data = this.mapFields(res.value, binding);
+      job.prev = res.value;
+      this.clearError(node.id);
+      this.applyData(node, data);
+    } catch (e) {
+      if (!signal.aborted)
+        this.opts.onError?.(node.id, e instanceof Error ? e : new Error(String(e)));
+    } finally {
+      job.running = false;
     }
   }
 
@@ -270,14 +339,18 @@ export class DataRuntime {
    * 安全边界：脚本在 Worker 沙箱内执行，无 window/document/fetch，超时自动中断；
    * 执行失败则回退原始数据并通过 onError 上报，不让一个坏脚本卡死整张屏。
    */
-  private async runTransform(data: unknown, binding: DataBinding): Promise<unknown> {
+  private async runTransform(
+    data: unknown,
+    binding: DataBinding,
+    nodeId: string,
+  ): Promise<unknown> {
     const script = binding.transformScript;
     if (!script || !script.trim()) return data;
     const res = await this.sandbox.runTransform(script, data);
     if (!res.ok) {
       const error = new Error(res.error ?? '转换脚本执行失败');
       console.warn('[data-runtime] 转换脚本执行失败，回退原始数据', res.error);
-      this.opts.onError?.('__transform', error);
+      this.opts.onError?.(nodeId, error);
       return data;
     }
     return res.value === undefined ? data : res.value;
@@ -331,15 +404,28 @@ export class DataRuntime {
     for (const { node, value } of batch) {
       if (this.disposed || !node.dataBinding) return;
       const mapped = this.mapFields(value, node.dataBinding);
-      const transformed = await this.runTransform(mapped, node.dataBinding);
+      const transformed = await this.runTransform(mapped, node.dataBinding, node.id);
       if (this.disposed) return;
-      this.applyData(node, transformed);
+      if (this.deviceNodes.get(node.id) === node) this.applyData(node, transformed);
     }
+  }
+
+  /** 全局变量变更时，主动触发所有 script 模式节点重新求值 */
+  refreshScripts(): void {
+    if (this.disposed) return;
+    this.opts.nodes.forEach((node) => {
+      if (node.dataBinding && resolveDataBindingMode(node.dataBinding) === 'script') {
+        void this.refresh(node);
+      }
+    });
   }
 
   /** 停止某节点的数据刷新并解除设备订阅 */
   stop(nodeId: string): void {
     this.stopTimer(nodeId);
+    this.scriptJobs.get(nodeId)?.abort.abort();
+    this.scriptJobs.delete(nodeId);
+    this.lastData.delete(nodeId);
     this.untrackDeviceNode(nodeId);
   }
 
@@ -354,6 +440,8 @@ export class DataRuntime {
     this.timers.forEach((t) => window.clearInterval(t));
     this.timers.clear();
     this.lastData.clear();
+    this.scriptJobs.forEach((job) => job.abort.abort());
+    this.scriptJobs.clear();
     // 退出场景前先取消服务端设备订阅，避免后台持续接收无主遥测
     if (this.subscribedDevices.size > 0) {
       this.realtime?.unsubscribeDevices([...this.subscribedDevices]);

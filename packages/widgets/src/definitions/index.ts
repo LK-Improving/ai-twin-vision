@@ -300,10 +300,25 @@ const progressListSchema: ComponentConfigSchema = {
 };
 
 const statBlockSchema: ComponentConfigSchema = {
-  props: [{ key: 'items', label: '大数字条目', type: 'json', default: [] }],
+  props: [
+    { key: 'items', label: '大数字条目', type: 'json', default: [] },
+    { key: 'compact', label: '紧凑布局', type: 'boolean', default: false },
+  ],
 };
 
 /* ----------------------------- 注册 ----------------------------- */
+
+const previewLandscape =
+  'data:image/svg+xml,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 270"><rect width="480" height="270" fill="#102b49"/><circle cx="365" cy="68" r="28" fill="#80e9ef"/><path d="M0 205l124-121 94 87 65-57 197 125v31H0z" fill="#255b73"/><path d="M0 232l173-64 87 50 126-71 94 52v71H0z" fill="#168992"/></svg>',
+  );
+const previewSeries = [
+  { name: '一月', value: 72 },
+  { name: '二月', value: 118 },
+  { name: '三月', value: 94 },
+  { name: '四月', value: 156 },
+];
 
 registerWidget({
   type: ComponentType.CHART_LINE,
@@ -311,6 +326,7 @@ registerWidget({
   category: ComponentCategory.CHART,
   icon: ICONS[ComponentType.CHART_LINE],
   defaultRect: { x: 0, y: 0, width: 480, height: 300 },
+  previewData: previewSeries,
   defaultProps: {
     title: '',
     xField: 'name',
@@ -332,6 +348,7 @@ registerWidget({
   category: ComponentCategory.CHART,
   icon: ICONS[ComponentType.CHART_BAR],
   defaultRect: { x: 0, y: 0, width: 480, height: 300 },
+  previewData: previewSeries,
   defaultProps: {
     title: '',
     xField: 'name',
@@ -360,6 +377,7 @@ registerWidget({
     legend: true,
     colors: ['#00eaff', '#36cfc9', '#ffcc00', '#ff7a45', '#9254de'],
   },
+  previewData: previewSeries,
   configSchema: pieSchema,
   component: ChartPie,
   dataDriven: true,
@@ -379,6 +397,7 @@ registerWidget({
     color: '#00eaff',
     valueField: 'value',
   },
+  previewData: [{ value: 72 }],
   configSchema: gaugeSchema,
   component: ChartGauge,
   dataDriven: true,
@@ -417,6 +436,7 @@ registerWidget({
     icon: 'M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5',
     compact: false,
   },
+  previewProps: { title: '今日产量', value: 1280, unit: '件', trend: 8.2 },
   configSchema: metricSchema,
   component: MetricCard,
   dataDriven: true,
@@ -438,6 +458,7 @@ registerWidget({
     autoScroll: false,
     scrollSpeed: 30,
   },
+  previewData: previewSeries,
   configSchema: tableSchema,
   component: DataTable,
   dataDriven: true,
@@ -450,6 +471,7 @@ registerWidget({
   icon: ICONS[ComponentType.IMAGE],
   defaultRect: { x: 0, y: 0, width: 320, height: 200 },
   defaultProps: { src: '', fit: 'cover', radius: 0 },
+  previewProps: { src: previewLandscape },
   configSchema: imageSchema,
   component: ImageBox,
 });
@@ -461,6 +483,7 @@ registerWidget({
   icon: ICONS[ComponentType.VIDEO],
   defaultRect: { x: 0, y: 0, width: 480, height: 270 },
   defaultProps: { src: '', poster: '', autoplay: false, muted: true },
+  previewProps: { poster: previewLandscape },
   configSchema: videoSchema,
   component: VideoPlayer,
 });
@@ -513,6 +536,12 @@ registerWidget({
   icon: ICONS[ComponentType.PROGRESS_LIST],
   defaultRect: { x: 0, y: 0, width: 300, height: 160 },
   defaultProps: { items: [], showValue: true },
+  previewProps: {
+    items: [
+      { label: '任务完成', value: 72, percent: 72 },
+      { label: '设备在线', value: 96, percent: 96, color: '#36cfc9' },
+    ],
+  },
   configSchema: progressListSchema,
   component: ProgressList,
   dataDriven: true,
@@ -525,6 +554,13 @@ registerWidget({
   icon: ICONS[ComponentType.STAT_BLOCK],
   defaultRect: { x: 0, y: 0, width: 600, height: 130 },
   defaultProps: { items: [] },
+  previewProps: {
+    items: [
+      { value: 458, label: '企业' },
+      { value: 326, label: '设备' },
+      { value: 187, label: '点位' },
+    ],
+  },
   configSchema: statBlockSchema,
   component: StatBlock,
   dataDriven: true,
@@ -551,6 +587,13 @@ registerWidget({
   icon: ICONS[ComponentType.ALERT_LIST],
   defaultRect: { x: 0, y: 0, width: 360, height: 220 },
   defaultProps: { autoScroll: true, items: [] },
+  previewProps: {
+    autoScroll: false,
+    items: [
+      { level: 'red', name: '设备温度异常', time: '09:20:00', status: '未处理' },
+      { level: 'orange', name: '消防系统压力异常', time: '09:23:00', status: '处理中' },
+    ],
+  },
   configSchema: alertListSchema,
   component: AlertList,
   dataDriven: true,

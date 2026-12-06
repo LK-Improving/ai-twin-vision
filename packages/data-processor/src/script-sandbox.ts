@@ -39,6 +39,7 @@ interface RunOptions {
   data?: unknown;
   /** 注入脚本的变量快照（ctx.variables 初值） */
   variables?: Record<string, unknown>;
+  signal?: AbortSignal;
   /** 覆盖默认超时（毫秒） */
   timeoutMs?: number;
   /** 能力宿主（仅 script 类型需要） */
@@ -99,6 +100,46 @@ export class ScriptSandbox {
     return this.run('transform', script, { data, timeoutMs });
   }
 
+  /** 组件数据脚本使用独占线程，不授予任何宿主能力。 */
+  async runDataScript(
+    code: string,
+    previous?: unknown,
+    signal?: AbortSignal,
+    vars?: Record<string, unknown>,
+  ): Promise<SandboxOutcome> {
+    if (!code.trim()) return { ok: false, error: '请输入 JS 脚本', logs: [] };
+    const result = await this.run('dataScript', code, {
+      data: { now: Date.now(), prev: previous, vars: vars ?? {} },
+      signal,
+      timeoutMs: SANDBOX_TIMEOUT.dataScript,
+    });
+    if (!result.error?.startsWith('SyntaxError:') || signal?.aborted) return result;
+
+    // Worker 的原生编译错误不一定含源码位置。仅在失败后解析文本，不在宿主执行脚本。
+    const parse = await import('acorn').then(
+      (module) => module.parse,
+      () => undefined,
+    );
+    if (!parse || signal?.aborted) return result;
+    try {
+      parse(`"use strict";\n(async function () {\n${code}\n});`, { ecmaVersion: 'latest' });
+    } catch (error) {
+      if (error instanceof SyntaxError && 'loc' in error) {
+        const { line, column } = (error as SyntaxError & { loc: { line: number; column: number } })
+          .loc;
+        const lines = code.split(/\r\n|[\r\n\u2028\u2029]/);
+        const sourceLine = Math.min(Math.max(1, line - 2), lines.length);
+        const sourceColumn =
+          line - 2 > lines.length ? lines[sourceLine - 1].length + 1 : column + 1;
+        return {
+          ...result,
+          error: `第 ${sourceLine} 行：${result.error}（第 ${sourceColumn} 列）`,
+        };
+      }
+    }
+    return result;
+  }
+
   /** 条件表达式求值：以 data / ctx.variables 为可用上下文 */
   evalExpression(
     expression: string,
@@ -144,7 +185,8 @@ export class ScriptSandbox {
       return { ok: false, error: '事件脚本缺少能力宿主', logs: [] };
     }
 
-    const dedicated = kind === 'script';
+    if (opts.signal?.aborted) return { ok: false, error: '脚本执行已取消', logs: [] };
+    const dedicated = kind === 'script' || kind === 'dataScript';
     let worker: Worker;
     try {
       worker = dedicated ? this.createWorker() : this.ensureSharedWorker();
@@ -171,6 +213,12 @@ export class ScriptSandbox {
     if (opts.host) this.hosts.set(id, opts.host);
 
     return new Promise<SandboxOutcome>((resolve) => {
+      const abort = () => {
+        const pending = this.pending.get(id);
+        if (!pending) return;
+        this.pending.delete(id);
+        pending.resolve({ id, ok: false, error: '脚本执行已取消', logs: [] });
+      };
       const timeoutMs = opts.timeoutMs ?? SANDBOX_TIMEOUT.script;
       const timer = setTimeout(() => this.onTimeout(id), timeoutMs);
       this.pending.set(id, {
@@ -180,19 +228,28 @@ export class ScriptSandbox {
         timer,
         resolve: (res) => {
           clearTimeout(timer);
+          opts.signal?.removeEventListener('abort', abort);
           this.reclaim(worker, dedicated);
           resolve(this.toOutcome(res, id));
         },
       });
 
+      opts.signal?.addEventListener('abort', abort, { once: true });
+      if (opts.signal?.aborted) {
+        abort();
+        return;
+      }
       try {
         worker.postMessage({ type: 'execute', id, kind, code, data, variables });
       } catch (err) {
-        clearTimeout(timer);
+        const pending = this.pending.get(id);
         this.pending.delete(id);
-        this.hosts.delete(id);
-        this.reclaim(worker, dedicated);
-        resolve({ ok: false, error: err instanceof Error ? err.message : String(err), logs: [] });
+        pending?.resolve({
+          id,
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+          logs: [],
+        });
       }
     });
   }

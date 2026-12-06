@@ -8,10 +8,11 @@ const props = withDefaults(
     title?: string;
     width?: string;
     loading?: boolean;
+    closable?: boolean;
     hideFooter?: boolean;
     confirmText?: string;
   }>(),
-  { width: '520px', loading: false, hideFooter: false, confirmText: '确定' },
+  { width: '520px', loading: false, closable: true, hideFooter: false, confirmText: '确定' },
 );
 
 const emit = defineEmits<{
@@ -21,6 +22,7 @@ const emit = defineEmits<{
 }>();
 
 function close(): void {
+  if (!props.closable) return;
   emit('update:visible', false);
   emit('cancel');
 }
@@ -59,7 +61,9 @@ watch(
             <h3 class="text-base font-semibold text-ink">{{ title ?? '提示' }}</h3>
             <button
               type="button"
-              class="flex h-7 w-7 items-center justify-center rounded-md text-ink-muted hover:bg-surface-muted hover:text-ink"
+              aria-label="关闭"
+              :disabled="!closable"
+              class="flex h-7 w-7 items-center justify-center rounded-md text-ink-muted hover:bg-surface-muted hover:text-ink disabled:opacity-50 disabled:cursor-not-allowed"
               @click="close"
             >
               <IconBase name="close" :size="16" />

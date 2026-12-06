@@ -64,6 +64,11 @@ class RealtimeClient {
   /** 当前连接状态（响应式场景请配合 onConnection 使用） */
   connected = false;
 
+  /** 当前 Socket 连接 ID，断线时不使用过期身份。 */
+  get clientId(): string | null {
+    return this.connected ? (this.socket?.id ?? null) : null;
+  }
+
   /**
    * 建立连接（幂等；已连接时直接返回）。
    * @param ticket 传入则使用大屏票据握手（公开访问场景）

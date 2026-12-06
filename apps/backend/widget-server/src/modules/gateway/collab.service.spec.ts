@@ -235,6 +235,25 @@ describe('CollabService（Yjs 多人协同后端服务）', () => {
     expect(svc2.getActiveRoomCount()).toBe(0);
   });
 
+  it('同一账号多个连接及颜色冲突的成员分配不同颜色，重复加入保持颜色', async () => {
+    const svc = createService();
+    const a = await svc.joinRoom(editorA, SCENE_ID);
+    const second = await svc.joinRoom({ ...editorA, clientId: 'sock-a2' }, SCENE_ID);
+    expect(a.ok && second.ok).toBe(true);
+    if (a.ok && second.ok) {
+      const members = second.sync.members;
+      expect(members.map((m) => m.username)).toEqual(['张工', '张工']);
+      expect(new Set(members.map((m) => m.color)).size).toBe(2);
+      const again = await svc.joinRoom(editorA, SCENE_ID);
+      if (again.ok)
+        expect(again.sync.members.find((m) => m.clientId === 'sock-a')?.color).toBe(
+          a.sync.members[0].color,
+        );
+      else throw new Error('repeat join failed');
+    }
+    await svc.flushAllAndDestroy();
+  });
+
   it('异步 joinRoom 期间断开不残留幽灵成员，且 awareness 校验输入长度', async () => {
     const svc = createService();
 

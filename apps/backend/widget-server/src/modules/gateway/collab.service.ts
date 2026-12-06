@@ -79,13 +79,19 @@ interface CollabRoomState {
   flushing: Promise<void> | null;
 }
 
-/** 按 userId 确定性映射颜色 */
-function pickMemberColor(userId: string): string {
+/** 优先使用用户的确定性色；房间内冲突时选择未使用的颜色。 */
+function pickMemberColor(userId: string, members: Iterable<CollabMember>): string {
   let hash = 0;
   for (let i = 0; i < userId.length; i += 1) {
     hash = (hash * 31 + userId.charCodeAt(i)) >>> 0;
   }
-  return COLLAB_PALETTE[hash % COLLAB_PALETTE.length];
+  const used = new Set(Array.from(members, (member) => member.color));
+  const start = hash % COLLAB_PALETTE.length;
+  for (let i = 0; i < COLLAB_PALETTE.length; i += 1) {
+    const color = COLLAB_PALETTE[(start + i) % COLLAB_PALETTE.length];
+    if (!used.has(color)) return color;
+  }
+  return COLLAB_PALETTE[start];
 }
 
 /** 基础 UUID v4/通用格式校验，避免非法 sceneId 直接打到 Postgres uuid 列报错 */
@@ -205,7 +211,7 @@ export class CollabService implements OnModuleDestroy {
       clientId: identity.clientId,
       userId: identity.userId,
       username: identity.username || '未命名用户',
-      color: pickMemberColor(identity.userId),
+      color: existing?.color ?? pickMemberColor(identity.userId, room.members.values()),
       canEdit,
       selectedNodeId: existing?.selectedNodeId ?? null,
     };

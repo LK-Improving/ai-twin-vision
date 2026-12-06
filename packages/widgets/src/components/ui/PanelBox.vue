@@ -54,7 +54,8 @@ function pickTab(i: number) {
         </button>
       </span>
     </div>
-    <div class="dt-panel__body">
+    <!-- 子节点 rect 使用面板坐标，不能以标题下方的 body 为原点。 -->
+    <div class="dt-panel__children">
       <slot />
     </div>
     <span class="dt-panel__scan" />
@@ -132,7 +133,7 @@ function pickTab(i: number) {
 }
 .dt-panel__head {
   position: relative;
-  z-index: 1;
+  z-index: 2;
   flex: 0 0 34px;
   display: flex;
   align-items: center;
@@ -204,13 +205,10 @@ function pickTab(i: number) {
   background: linear-gradient(180deg, #7ff0ff, #00c8f0);
   border-color: transparent;
 }
-.dt-panel__body {
-  position: relative;
+.dt-panel__children {
+  position: absolute;
+  inset: 0;
   z-index: 1;
-  flex: 1 1 auto;
-  padding: 8px 10px 10px;
-  min-height: 0;
-  overflow: hidden;
 }
 /* 四角直角装饰 */
 .dt-panel__corner {
