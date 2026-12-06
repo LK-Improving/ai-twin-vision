@@ -25,13 +25,39 @@ describe('configuration 存储模式与生产安全校验', () => {
     expect(cfg.storage.localDir).toBe(path.resolve('/var/lib/dt/uploads'));
   });
 
-  it.each(['s3', 'S3', 'minio', 'oss'])(
-    '未实现的存储模式 STORAGE_DRIVER=%s 启动即 fail-fast',
+  it.each([
+    ['s3', 's3'],
+    ['S3', 's3'],
+    ['minio', 's3'],
+  ])('支持对象存储模式 STORAGE_DRIVER=%s 并归一化为 %s', (raw, expected) => {
+    process.env.STORAGE_DRIVER = raw;
+    const cfg = configuration();
+    expect(cfg.storage.driver).toBe(expected);
+    expect(cfg.storage.minio.region).toBe('us-east-1');
+  });
+
+  it.each(['oss', 'cos', 'invalid'])(
+    '未知存储模式 STORAGE_DRIVER=%s 启动即 fail-fast',
     (driver) => {
       process.env.STORAGE_DRIVER = driver;
-      expect(() => configuration()).toThrow(/仅实现本地持久卷存储/);
+      expect(() => configuration()).toThrow(/不支持的存储模式/);
     },
   );
+
+  it('生产模式启用 STORAGE_DRIVER=s3 时禁止使用默认 minioadmin 凭据', () => {
+    process.env.NODE_ENV = 'production';
+    process.env.STORAGE_DRIVER = 's3';
+    process.env.JWT_ACCESS_SECRET = 'prod_strong_access_secret_0123456789';
+    process.env.JWT_REFRESH_SECRET = 'prod_strong_refresh_secret_0123456789';
+    process.env.MINIO_ACCESS_KEY = 'minioadmin';
+    process.env.MINIO_SECRET_KEY = 'minioadmin';
+    expect(() => configuration()).toThrow(/MINIO_ACCESS_KEY/);
+
+    process.env.MINIO_ACCESS_KEY = 'prod_s3_access_key';
+    process.env.MINIO_SECRET_KEY = 'prod_s3_secret_key_strong';
+    const cfg = configuration();
+    expect(cfg.storage.driver).toBe('s3');
+  });
 
   it('生产模式禁止 DB_SYNCHRONIZE=true', () => {
     process.env.NODE_ENV = 'production';

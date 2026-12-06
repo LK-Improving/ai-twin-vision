@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, Repository, type QueryDeepPartialEntity } from 'typeorm';
@@ -17,6 +17,9 @@ import {
 import { FileEntity, ModelAssetEntity } from './entities';
 import { BizException } from '../../common/exceptions/biz.exception';
 import { normalizePage } from '../../common/utils/page.util';
+import { normalizeSafeStorageKey } from './storage/file-storage.interface';
+import { FileStorageService } from './storage/file-storage.service';
+import { resolveStaticContentType } from './storage/static-proxy';
 import type {
   CompleteMultipartDto,
   CreateModelAssetDto,
@@ -55,22 +58,20 @@ interface UploadTaskMeta {
 }
 
 /**
- * 文件服务：本地磁盘存储（StorageType=LOCAL）。
+ * 文件服务：支持本地持久卷（LOCAL）与 MinIO / S3 兼容对象存储（S3）双驱动。
  *
  * 关键流程：
  * 1. 秒传：md5 命中已存在文件则直接返回，不占用带宽。
- * 2. 分片上传：init → chunk（可乱序/断点续传）→ complete 合并。
+ * 2. 分片上传：init → chunk（可乱序/断点续传）→ complete 合并并流式写入目标存储驱动。
  * 3. 安全：扩展名白名单 + 大小上限 + 路径穿越校验（详见详细设计 3.5）。
- *
- * 说明：MinIO/S3 通道预留了 storageType 字段，接入时替换 writeLocal/readLocal 即可。
  */
 @Injectable()
 export class FileService {
   private readonly logger = new Logger(FileService.name);
-  /** 本地存储根目录 */
+  /** 本地临时根与分片目录（直传与分片均由 FileStorageService 写入最终存储介质） */
   private readonly rootDir: string;
-  /** 分片临时目录 */
   private readonly chunkDir: string;
+  private readonly storage: FileStorageService;
   /** 内存中维护上传任务；生产可迁至 Redis（已具备 RedisService） */
   private readonly tasks = new Map<string, UploadTaskMeta>();
   /** 分片完成状态：uploadId → Set<index> */
@@ -82,12 +83,14 @@ export class FileService {
     private readonly fileRepo: Repository<FileEntity>,
     @InjectRepository(ModelAssetEntity)
     private readonly assetRepo: Repository<ModelAssetEntity>,
+    @Optional() storage?: FileStorageService,
   ) {
     this.rootDir = path.resolve(
       process.cwd(),
       this.config.get<string>('storage.localDir', 'uploads'),
     );
     this.chunkDir = path.join(this.rootDir, '.chunks');
+    this.storage = storage ?? new FileStorageService(config);
     void fsp.mkdir(this.chunkDir, { recursive: true });
   }
 
@@ -122,19 +125,6 @@ export class FileService {
       .replace(/^uploads\//, '');
   }
 
-  /** 防止路径穿越：解析后必须位于 rootDir 目录内 */
-  private resolveSafe(relPath: string): string {
-    const normalized = this.normalizeRelativePath(relPath);
-    const abs = path.resolve(this.rootDir, normalized);
-    const rootWithSep = this.rootDir.endsWith(path.sep)
-      ? this.rootDir
-      : `${this.rootDir}${path.sep}`;
-    if (abs !== this.rootDir && !abs.startsWith(rootWithSep)) {
-      throw new BizException(BizCode.FILE_NOT_FOUND, '非法文件路径');
-    }
-    return abs;
-  }
-
   /** 单文件直传 */
   async upload(
     tenantId: string,
@@ -152,10 +142,9 @@ export class FileService {
     });
     if (existed) return this.toFileItem(existed);
 
-    const storagePath = this.buildStoragePath(digest, ext);
-    const abs = this.resolveSafe(storagePath);
-    await fsp.mkdir(path.dirname(abs), { recursive: true });
-    await fsp.writeFile(abs, file.buffer);
+    const storagePath = normalizeSafeStorageKey(this.buildStoragePath(digest, ext));
+    const contentType = resolveStaticContentType(storagePath, file.mimetype);
+    await this.storage.putObject(storagePath, file.buffer, contentType, file.size);
 
     const saved = await this.fileRepo.save(
       this.fileRepo.create({
@@ -164,7 +153,7 @@ export class FileService {
         fileType: file.mimetype || ext.replace('.', ''),
         fileSize: String(file.size),
         storagePath,
-        storageType: 'LOCAL',
+        storageType: this.storage.type,
         md5: digest,
         creatorId: userId,
       }),
@@ -261,17 +250,19 @@ export class FileService {
     const pathToken = isHexFingerprint(provided)
       ? provided.toLowerCase()
       : crypto.randomUUID().replace(/-/g, '');
-    const storagePath = this.buildStoragePath(pathToken, ext);
-    const abs = this.resolveSafe(storagePath);
-    await fsp.mkdir(path.dirname(abs), { recursive: true });
+    const storagePath = normalizeSafeStorageKey(this.buildStoragePath(pathToken, ext));
+    const uploadTaskDir = path.join(this.chunkDir, dto.uploadId);
+    const mergedTmp = path.join(uploadTaskDir, '__merged.tmp');
 
-    // 边合并边算真实 md5，供客户端指纹非法时兜底
+    // 边合并至临时文件边算真实 md5，避免大文件常驻内存，随后流式写入目标存储驱动（LOCAL / S3）
     const hash = crypto.createHash('md5');
-    const write = fs.createWriteStream(abs);
+    let mergedSize = 0;
+    const write = fs.createWriteStream(mergedTmp);
     try {
       for (let i = 0; i < task.totalChunks; i += 1) {
-        const buf = await fsp.readFile(path.join(this.chunkDir, dto.uploadId, String(i)));
+        const buf = await fsp.readFile(path.join(uploadTaskDir, String(i)));
         hash.update(buf);
+        mergedSize += buf.length;
         if (!write.write(buf)) {
           await new Promise<void>((resolve) => write.once('drain', resolve));
         }
@@ -282,8 +273,21 @@ export class FileService {
       });
     }
 
-    // 合并完成即清理分片目录
-    await fsp.rm(path.join(this.chunkDir, dto.uploadId), { recursive: true, force: true });
+    try {
+      const contentType = resolveStaticContentType(storagePath);
+      await this.storage.putObject(
+        storagePath,
+        fs.createReadStream(mergedTmp),
+        contentType,
+        mergedSize,
+      );
+    } finally {
+      // 无论写入成功与否都先删临时合并文件；仅成功后清理整个分片目录
+      await fsp.rm(mergedTmp, { force: true });
+    }
+
+    // 合并并上传完成即清理分片目录与任务态
+    await fsp.rm(uploadTaskDir, { recursive: true, force: true });
     this.tasks.delete(dto.uploadId);
     this.uploaded.delete(dto.uploadId);
 
@@ -292,9 +296,9 @@ export class FileService {
         tenantId,
         fileName: dto.fileName,
         fileType: task.fileName ? ext.replace('.', '') : 'bin',
-        fileSize: String(task.fileSize),
+        fileSize: String(mergedSize || task.fileSize),
         storagePath,
-        storageType: 'LOCAL',
+        storageType: this.storage.type,
         md5: isHexFingerprint(provided) ? provided.toLowerCase() : hash.digest('hex'),
         creatorId: userId,
       }),

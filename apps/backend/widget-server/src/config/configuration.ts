@@ -68,8 +68,8 @@ export interface AppConfig {
     refreshExpiresIn: string;
   };
   storage: {
-    /** 当前仅实现 local（本地持久卷）；s3/minio 尚未实现，配置为非 local 将在启动期 fail-fast */
-    driver: 'local';
+    /** 支持 local（本地持久卷）与 s3（MinIO / S3 兼容对象存储，minio 别名自动归一化为 s3） */
+    driver: 'local' | 's3';
     localDir: string;
     maxSize: number;
     minio: {
@@ -79,6 +79,7 @@ export interface AppConfig {
       accessKey: string;
       secretKey: string;
       bucket: string;
+      region: string;
     };
   };
 }
@@ -95,15 +96,13 @@ const toBoolean = (value: string | undefined, fallback = false): boolean => {
 
 const DEV_SECRET_MARKERS = ['dev_access_secret', 'dev_refresh_secret', 'please_change_in_prod'];
 
-function assertStorageDriver(raw: string | undefined): 'local' {
+function assertStorageDriver(raw: string | undefined): 'local' | 's3' {
   const driver = (raw ?? 'local').trim().toLowerCase();
-  if (driver !== 'local') {
-    throw new Error(
-      `不支持的存储模式 STORAGE_DRIVER="${raw}"：当前版本仅实现本地持久卷存储（STORAGE_DRIVER=local），` +
-        'S3/MinIO 对象存储尚未实现，禁止静默降级。请改为 STORAGE_DRIVER=local 或在实现对象存储适配器后再启用。',
-    );
-  }
-  return 'local';
+  if (driver === 'local') return 'local';
+  if (driver === 's3' || driver === 'minio') return 's3';
+  throw new Error(
+    `不支持的存储模式 STORAGE_DRIVER="${raw}"：仅支持 local（本地持久卷）或 s3 / minio（S3 兼容对象存储），禁止静默降级。`,
+  );
 }
 
 function assertProductionSafety(
@@ -112,6 +111,11 @@ function assertProductionSafety(
     synchronize: boolean;
     accessSecret: string;
     refreshSecret: string;
+    storageDriver: 'local' | 's3';
+    minioEndPoint: string;
+    minioBucket: string;
+    minioAccessKey: string;
+    minioSecretKey: string;
   },
 ): void {
   if (env !== 'production') return;
@@ -127,6 +131,21 @@ function assertProductionSafety(
       '生产环境必须配置高强度 JWT_ACCESS_SECRET 与 JWT_REFRESH_SECRET（至少 16 位且不可使用开发默认占位符）。',
     );
   }
+  if (cfg.storageDriver === 's3') {
+    if (!cfg.minioEndPoint.trim() || !cfg.minioBucket.trim()) {
+      throw new Error('生产环境启用 STORAGE_DRIVER=s3 时必须配置 MINIO_ENDPOINT 与 MINIO_BUCKET。');
+    }
+    if (
+      !cfg.minioAccessKey.trim() ||
+      !cfg.minioSecretKey.trim() ||
+      cfg.minioAccessKey === 'minioadmin' ||
+      cfg.minioSecretKey === 'minioadmin'
+    ) {
+      throw new Error(
+        '生产环境启用 STORAGE_DRIVER=s3 时必须配置非默认 MINIO_ACCESS_KEY 与 MINIO_SECRET_KEY。',
+      );
+    }
+  }
 }
 
 /**
@@ -139,8 +158,21 @@ export default (): AppConfig => {
   const accessSecret = process.env.JWT_ACCESS_SECRET ?? 'dev_access_secret';
   const refreshSecret = process.env.JWT_REFRESH_SECRET ?? 'dev_refresh_secret';
   const storageDriver = assertStorageDriver(process.env.STORAGE_DRIVER);
+  const minioEndPoint = process.env.MINIO_ENDPOINT ?? 'localhost';
+  const minioBucket = process.env.MINIO_BUCKET ?? 'digital-twin';
+  const minioAccessKey = process.env.MINIO_ACCESS_KEY ?? 'minioadmin';
+  const minioSecretKey = process.env.MINIO_SECRET_KEY ?? 'minioadmin';
 
-  assertProductionSafety(env, { synchronize, accessSecret, refreshSecret });
+  assertProductionSafety(env, {
+    synchronize,
+    accessSecret,
+    refreshSecret,
+    storageDriver,
+    minioEndPoint,
+    minioBucket,
+    minioAccessKey,
+    minioSecretKey,
+  });
 
   return {
     env,
@@ -211,12 +243,13 @@ export default (): AppConfig => {
       localDir: resolve(process.cwd(), process.env.LOCAL_STORAGE_DIR ?? 'uploads'),
       maxSize: toNumber(process.env.UPLOAD_MAX_SIZE, 500 * 1024 * 1024),
       minio: {
-        endPoint: process.env.MINIO_ENDPOINT ?? 'localhost',
+        endPoint: minioEndPoint,
         port: toNumber(process.env.MINIO_PORT, 9000),
         useSSL: toBoolean(process.env.MINIO_USE_SSL, false),
-        accessKey: process.env.MINIO_ACCESS_KEY ?? 'minioadmin',
-        secretKey: process.env.MINIO_SECRET_KEY ?? 'minioadmin',
-        bucket: process.env.MINIO_BUCKET ?? 'digital-twin',
+        accessKey: minioAccessKey,
+        secretKey: minioSecretKey,
+        bucket: minioBucket,
+        region: process.env.MINIO_REGION ?? 'us-east-1',
       },
     },
   };
