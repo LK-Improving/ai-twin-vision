@@ -110,6 +110,12 @@ services:
       MQTT_INGEST_ENABLED: ${MQTT_INGEST_ENABLED:-false}
       MQTT_INGEST_BROKER_URL: ${MQTT_INGEST_BROKER_URL:-mqtt://mosquitto:1883}
       CESIUM_ION_TOKEN: ${CESIUM_ION_TOKEN:-}
+      LLM_API_URL: ${LLM_API_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      VISION_API_URL: ${VISION_API_URL:-}
+      VISION_API_KEY: ${VISION_API_KEY:-}
+      VISION_MODEL: ${VISION_MODEL:-}
     volumes:
       - dt_prod_uploads:/app/uploads
       - dt_prod_logs:/app/logs

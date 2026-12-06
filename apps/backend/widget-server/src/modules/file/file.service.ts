@@ -452,6 +452,16 @@ export class FileService {
     return this.toAssetItem(asset, file);
   }
 
+  /** 查询本租户未软删的单个模型资产（含真实文件静态 URL），不存在返回 null。 */
+  async findModelAssetById(tenantId: string, id: string): Promise<ModelAssetItem | null> {
+    const asset = await this.findActiveAsset(tenantId, id);
+    if (!asset) return null;
+    const file = await this.fileRepo.findOne({
+      where: { id: asset.fileId, tenantId, deletedAt: IsNull() },
+    });
+    return this.toAssetItem(asset, file);
+  }
+
   /** 只命中当前租户且未软删的资产。 */
   private async findActiveAsset(tenantId: string, id: string): Promise<ModelAssetEntity | null> {
     return this.assetRepo

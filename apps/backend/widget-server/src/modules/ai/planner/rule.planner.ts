@@ -4,6 +4,8 @@ import type { BuildingKind, PanelMetric, SceneDsl } from '../dsl/types';
 /** 规划器上下文（详细设计 §5.1） */
 export interface PlannerContext {
   anchor?: Cartographic;
+  /** 已应用 EXIF 方向的原始参考图尺寸；仅标量，不保留原图。 */
+  referenceSize?: { width: number; height: number };
   /** 可用面板组件种类（预留，L1 全量生成） */
   widgetTypes?: string[];
 }
@@ -31,7 +33,7 @@ function hashStr(s: string): number {
 }
 
 /**
- * 规则降级规划器（L1 默认 / LLM 不可用时的兜底）。
+ * 显式选择的规则模板规划器，不调用大语言模型。
  * 解析中文描述中的关键词（业态、规模、天气、时段），产出一份合法 SceneDsl。
  * 不依赖任何 LLM 服务，毫秒级返回，保证「一条 prompt 即可生成园区」的闭环。
  */

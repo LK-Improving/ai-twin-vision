@@ -1,5 +1,5 @@
 import type { AiSceneStrategy } from '@dt/shared-types';
-import type { BuildingSemantic, BuildingSpec, SceneDsl } from '../dsl/types';
+import type { BuildingSemantic, SceneDsl } from '../dsl/types';
 import type { GenerateInput, GenerateOutput, GeometryGenerator } from './geometry-generator';
 
 /** 输入输出类型统一定义在 geometry-generator，这里再导出以免破坏既有引用 */
@@ -20,6 +20,8 @@ export class ProceduralGenerator implements GeometryGenerator {
 
   async generate(input: GenerateInput): Promise<GenerateOutput> {
     const { dsl } = input;
+    // 让事件循环处理任务查询；不延时或回放虚构阶段。
+    await new Promise<void>((resolve) => setImmediate(resolve));
     const extent = dsl.site?.extent ?? { width: 900, depth: 900 };
     const half = Math.max(extent.width, extent.depth) / 2 + 60;
 
@@ -279,7 +281,8 @@ export class ProceduralGenerator implements GeometryGenerator {
 
     // 建筑
     const semantics: BuildingSemantic[] = [];
-    (dsl.buildings ?? []).forEach((b: BuildingSpec, idx: number) => {
+    for (const [idx, b] of (dsl.buildings ?? []).entries()) {
+      if (idx > 0 && idx % 16 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
       const w = b.footprint.width;
       const d = b.footprint.depth;
       const h = b.floors * b.floorHeight;
@@ -300,7 +303,7 @@ export class ProceduralGenerator implements GeometryGenerator {
         },
         roofZ: h,
       });
-    });
+    }
 
     /* ---------------- GLB 打包（与 _mk_city_model.mjs 一致） ---------------- */
     const buffers: Buffer[] = [];

@@ -6,7 +6,9 @@ export const MODEL_3D_UUID = '50000000-0000-4000-8000-000000000001';
 export const POI_UUID = '50000000-0000-4000-8000-000000000003';
 
 export interface AiComponentInput {
-  modelUrl: string;
+  modelUrl?: string;
+  /** 可选：预选模型资产名称，缺省使用 `${dsl.meta.title} · 三维模型` */
+  modelName?: string;
   anchor: Cartographic;
   /** 生成器返回的建筑语义（用于核对，本函数直接用 DSL 计算更可靠） */
   semantics?: BuildingSemantic[];
@@ -48,21 +50,22 @@ export function dslToComponents(dsl: SceneDsl, input: AiComponentInput): AiCompo
   const components: AiComponent[] = [];
   const anchor = input.anchor;
 
-  // 1) 合并白模城市
-  components.push({
-    componentId: MODEL_3D_UUID,
-    name: `${dsl.meta.title} · 三维模型`,
-    componentConfig: { modelUrl: input.modelUrl, scale: 1, castShadow: true },
-    // 模型 Y-up → 场景 ENU（Z 朝上）必须 rotation.x=90；底面在 y=0 立于地表
-    position: {
-      cartographic: anchor,
-      rotation: { x: 90, y: 0, z: 0 },
-    },
-    layerId: 'layer-model',
-    sortOrder: 0,
-    visible: true,
-    locked: false,
-  });
+  // 1) 合并白模城市或预选 3D 资产模型
+  if (input.modelUrl)
+    components.push({
+      componentId: MODEL_3D_UUID,
+      name: input.modelName || `${dsl.meta.title} · 三维模型`,
+      componentConfig: { modelUrl: input.modelUrl, scale: 1, castShadow: true },
+      // 模型 Y-up → 场景 ENU（Z 朝上）必须 rotation.x=90；底面在 y=0 立于地表
+      position: {
+        cartographic: anchor,
+        rotation: { x: 90, y: 0, z: 0 },
+      },
+      layerId: 'layer-model',
+      sortOrder: 0,
+      visible: true,
+      locked: false,
+    });
 
   const d2r = Math.PI / 180;
   const cosLat = Math.cos(anchor.latitude * d2r);
@@ -103,9 +106,13 @@ export function dslToComponents(dsl: SceneDsl, input: AiComponentInput): AiCompo
         height: 32,
         scaleByDistance: true,
         // 跟随白模城市：模型被拖动/旋转时标注自动跟随（与演示场景同构）
-        parentId: MODEL_3D_UUID,
-        // glTF 局部坐标（x=东, y=天, z=南）
-        localOffset: { x: east, y: up, z: -north },
+        ...(input.modelUrl
+          ? {
+              parentId: MODEL_3D_UUID,
+              // glTF 局部坐标（x=东, y=天, z=南）
+              localOffset: { x: east, y: up, z: -north },
+            }
+          : {}),
       },
       position: { cartographic: { longitude, latitude, height } },
       layerId: 'layer-gis',

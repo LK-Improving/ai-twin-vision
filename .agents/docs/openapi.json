@@ -3145,10 +3145,98 @@
         ]
       }
     },
+    "/api/v1/ai/scene/tasks": {
+      "post": {
+        "operationId": "AiSceneController_startTask",
+        "summary": "启动进程内生成任务（重启不恢复，完成后最多保留一小时，容量不足时提前淘汰）",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerateSceneDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "对话式生成"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ai/scene/tasks/reference-image": {
+      "post": {
+        "operationId": "AiSceneController_startReferenceTask",
+        "summary": "参考图生成受限可编辑画布（按原始比例规划区域，原图不落库，非照片或三维重建）",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "image",
+                  "request"
+                ],
+                "properties": {
+                  "image": {
+                    "type": "string",
+                    "format": "binary"
+                  },
+                  "request": {
+                    "type": "string",
+                    "description": "GenerateSceneDto 的 JSON 字符串"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "对话式生成"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/ai/scene/tasks/{taskId}": {
       "get": {
         "operationId": "AiSceneController_task",
-        "summary": "查询生成任务（L1 同步任务直接返回 DONE）",
+        "summary": "查询当前用户的生成任务及只读布局快照",
         "parameters": [
           {
             "name": "taskId",
@@ -4188,8 +4276,43 @@
             "description": "assetKit 导入策略所需的「已上传文件 id」。\n先用 POST /api/v1/files/upload 把 Studio 导出的 GLB 传到平台，拿到 id 再传入；\n仅当 strategy=assetKit（或显式传该字段）时生效，其他策略忽略。"
           },
           "strategy": {
-            "type": "object",
-            "description": "生成策略，默认 auto。\nL3 的 text3d / gaussianSplat / amapEarth 为第三方服务适配位，\n未配置对应 API_URL / API_KEY 时自动降级为 procedural（不报错）。"
+            "type": "string",
+            "description": "生成策略，默认 auto。\nL3 的 text3d / gaussianSplat / amapEarth 为第三方服务适配位，\n未配置对应 API_URL / API_KEY 时自动降级为 procedural（不报错）。",
+            "enum": [
+              "procedural",
+              "assetKit",
+              "text3d",
+              "gaussianSplat",
+              "amapEarth",
+              "auto",
+              "off"
+            ]
+          },
+          "planner": {
+            "type": "string",
+            "description": "规划方式，默认 llm；rule 为显式规则模板",
+            "enum": [
+              "auto",
+              "off",
+              "llm",
+              "rule"
+            ]
+          },
+          "modelAssetId": {
+            "type": "string",
+            "description": "可选：预选资产库中已有的 3D 模型资产 ID 作为场景中央主体",
+            "maxLength": 64
+          },
+          "modules": {
+            "type": "string",
+            "description": "可选：勾选需要生成的 2D 大屏模块（缺省表示全部启用）",
+            "enum": [
+              "topbar",
+              "kpi",
+              "charts",
+              "alerts",
+              "bottom"
+            ]
           },
           "dryRun": {
             "type": "boolean",

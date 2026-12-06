@@ -1,5 +1,39 @@
-import { IsBoolean, IsOptional, IsString, IsObject, MaxLength } from 'class-validator';
-import type { AiSceneStrategy, Cartographic } from '@dt/shared-types';
+import {
+  IsArray,
+  IsBoolean,
+  IsIn,
+  IsObject,
+  IsOptional,
+  IsString,
+  MaxLength,
+  ValidateIf,
+} from 'class-validator';
+import type { AiSceneModuleKey, AiSceneStrategy, Cartographic } from '@dt/shared-types';
+
+export const AI_SCENE_MODULES: readonly AiSceneModuleKey[] = [
+  'topbar',
+  'kpi',
+  'charts',
+  'alerts',
+  'bottom',
+];
+
+const SCENE_STRATEGIES: Record<AiSceneStrategy, true> = {
+  procedural: true,
+  assetKit: true,
+  text3d: true,
+  gaussianSplat: true,
+  amapEarth: true,
+  auto: true,
+  off: true,
+};
+export const AI_SCENE_STRATEGIES = Object.keys(SCENE_STRATEGIES);
+
+export function isValidSceneStrategy(value: unknown): boolean {
+  return (
+    value === undefined || (typeof value === 'string' && Object.hasOwn(SCENE_STRATEGIES, value))
+  );
+}
 
 /** POST /api/v1/ai/scene/generate 请求 DTO（class-validator 校验） */
 export class GenerateSceneDto {
@@ -42,9 +76,26 @@ export class GenerateSceneDto {
    * L3 的 text3d / gaussianSplat / amapEarth 为第三方服务适配位，
    * 未配置对应 API_URL / API_KEY 时自动降级为 procedural（不报错）。
    */
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsIn(AI_SCENE_STRATEGIES)
+  strategy?: AiSceneStrategy;
+
+  /** 规划方式，默认 llm；rule 为显式规则模板 */
+  @IsOptional()
+  @IsIn(['auto', 'off', 'llm', 'rule'])
+  planner?: 'auto' | 'off' | 'llm' | 'rule';
+
+  /** 可选：预选资产库中已有的 3D 模型资产 ID 作为场景中央主体 */
   @IsOptional()
   @IsString()
-  strategy?: AiSceneStrategy;
+  @MaxLength(64)
+  modelAssetId?: string;
+
+  /** 可选：勾选需要生成的 2D 大屏模块（缺省表示全部启用） */
+  @IsOptional()
+  @IsArray()
+  @IsIn(AI_SCENE_MODULES, { each: true })
+  modules?: AiSceneModuleKey[];
 
   /** 只返回 DSL 与统计，不落库（调试/预览用） */
   @IsOptional()
