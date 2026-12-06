@@ -9,13 +9,14 @@ import {
 } from '@dt/rendering-engine';
 import { configurePure3D, frameModels, isPure3D } from '@/views/editor/utils/pure-3d';
 import { WidgetRenderer } from '@dt/widgets';
-import type {
-  AlertTriggeredPayload,
-  Cartographic,
-  SceneDetail,
-  ScreenSnapshot,
-  ScreenTicket,
-  WidgetNode,
+import {
+  resolveInitialStateVars,
+  type AlertTriggeredPayload,
+  type Cartographic,
+  type SceneDetail,
+  type ScreenSnapshot,
+  type ScreenTicket,
+  type WidgetNode,
 } from '@dt/shared-types';
 import SpinnerBox from '@/components/ui/SpinnerBox.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
@@ -114,6 +115,7 @@ let offAlert: (() => void) | null = null;
 
 let eventRuntime: EventRuntime | null = null;
 let dataRuntime: DataRuntime | null = null;
+const scriptErrors = ref(new Map<string, string>());
 let resizeObserver: ResizeObserver | null = null;
 let unmounted = false;
 
@@ -266,12 +268,12 @@ async function loadScene(): Promise<void> {
     const detail: RuntimeScene = isPublic.value
       ? await loadPublicSnapshot()
       : await getSceneDetailApi(sceneId.value);
+    if (unmounted) return;
     scene.value = detail;
     progress.value = 40;
 
-    // 初始化页面变量
-    const vars: Record<string, unknown> = {};
-    variables.value = vars;
+    // 初始化页面全局变量（合并 variables 默认值与 stateVars）
+    variables.value = resolveInitialStateVars(detail.layout);
 
     const list = detail.layout?.nodes ?? [];
     rootNodes.value = list;
@@ -281,6 +283,7 @@ async function loadScene(): Promise<void> {
     nodes.value = map;
 
     await initViewer();
+    if (unmounted) return;
     progress.value = 80;
     initRuntimes();
     progress.value = 100;
@@ -382,6 +385,7 @@ function initRuntimes(): void {
     getVar: (k) => variables.value[k],
     setVar: (k, val) => {
       variables.value = { ...variables.value, [k]: val };
+      dataRuntime?.refreshScripts();
     },
     getVars: () => variables.value,
     nodes: nodes.value,
@@ -396,6 +400,8 @@ function initRuntimes(): void {
         : http.post<T>(url, body),
   });
 
+  dataRuntime?.dispose();
+  scriptErrors.value.clear();
   dataRuntime = new DataRuntime({
     nodes: nodes.value,
     request: <T,>(
@@ -409,6 +415,12 @@ function initRuntimes(): void {
     onChange: (nodeId) => {
       eventRuntime?.fire(nodeId, 'dataChange');
     },
+    onError: (nodeId, err) => {
+      const node = nodes.value.get(nodeId);
+      if (node?.dataBinding?.mode === 'script') scriptErrors.value.set(nodeId, err.message);
+    },
+    onErrorCleared: (nodeId) => scriptErrors.value.delete(nodeId),
+    getVars: () => variables.value,
   });
 
   // 事件绑定来自场景 DSL（biz_scene.layout.events，由编辑器事件编排面板写入）。
@@ -436,7 +448,7 @@ function initRuntimes(): void {
   offAlert?.();
   offAlert = realtime.onAlert(handleAlert);
 
-  dataRuntime.bindAll(flatNodes.value);
+  dataRuntime.bindAll(rootNodes.value);
 }
 
 function onKeydown(e: KeyboardEvent): void {
@@ -496,6 +508,8 @@ async function retry(): Promise<void> {
             <WidgetRenderer
               :node="node"
               runtime
+              :binding-errors="scriptErrors"
+              :state-vars="variables"
               :data="(node.props as Record<string, unknown>).__data"
             />
           </div>
@@ -510,6 +524,8 @@ async function retry(): Promise<void> {
             <WidgetRenderer
               :node="node"
               runtime
+              :binding-errors="scriptErrors"
+              :state-vars="variables"
               :data="(node.props as Record<string, unknown>).__data"
             />
           </div>

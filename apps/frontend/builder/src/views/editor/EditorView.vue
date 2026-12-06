@@ -530,6 +530,20 @@ watch(sceneId, (id) => {
 .editor-root.theme-dark :deep(.is-on) {
   color: #00b8d9 !important;
 }
+.editor-root.theme-dark :deep(.mode-switch) {
+  background: #21262d;
+  border-color: #30363d;
+}
+.editor-root.theme-dark :deep(.mode-btn) {
+  color: #8b949e;
+}
+.editor-root.theme-dark :deep(.mode-btn:hover) {
+  color: #e6edf3;
+}
+.editor-root.theme-dark :deep(.mode-btn.active) {
+  background: #00b8d9;
+  color: #06222b;
+}
 /* 标尺（子组件根） */
 .editor-root.theme-dark :deep(.ruler) {
   background: rgba(22, 27, 34, 0.9);

@@ -670,6 +670,10 @@ export class SceneService {
       nodes: Array.isArray(raw.nodes) ? raw.nodes : [],
       events: Array.isArray(raw.events) ? raw.events : [],
       variables: Array.isArray(raw.variables) ? raw.variables : [],
+      stateVars:
+        raw.stateVars && typeof raw.stateVars === 'object' && !Array.isArray(raw.stateVars)
+          ? raw.stateVars
+          : {},
       initScript: raw.initScript,
     };
   }

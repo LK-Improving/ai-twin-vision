@@ -29,6 +29,8 @@ const {
   showGrid,
   showRuler,
   globeEnabled,
+  interactionMode,
+  hide2DOverlay,
   theme,
   collabStatus,
   collabCanEdit,
@@ -204,6 +206,50 @@ const collabBadge = computed(() => {
           @click="store.setGlobeEnabled(!globeEnabled)"
         />
       </BaseTooltip>
+      <span class="divider" />
+      <div
+        class="mode-switch"
+        role="group"
+        aria-label="交互模式切换"
+        data-testid="editor-mode-switch"
+      >
+        <BaseTooltip content="2D 排版模式：选中、拖拽与对齐 2D 大屏组件">
+          <button
+            type="button"
+            class="mode-btn"
+            :class="{ active: interactionMode === '2d' }"
+            :aria-pressed="interactionMode === '2d'"
+            data-testid="editor-mode-2d"
+            @click="store.setInteractionMode('2d')"
+          >
+            2D 排版
+          </button>
+        </BaseTooltip>
+        <BaseTooltip content="3D 视角模式：半透明穿透 2D 面板，自由旋转缩放与拾取 3D 模型">
+          <button
+            type="button"
+            class="mode-btn"
+            :class="{ active: interactionMode === '3d' }"
+            :aria-pressed="interactionMode === '3d'"
+            data-testid="editor-mode-3d"
+            @click="store.setInteractionMode('3d')"
+          >
+            3D 视角
+          </button>
+        </BaseTooltip>
+      </div>
+      <BaseTooltip :content="hide2DOverlay ? '显示 2D 面板' : '隐藏 2D 面板'">
+        <BaseButton
+          type="ghost"
+          size="sm"
+          :icon="hide2DOverlay ? 'eye-off' : 'eye'"
+          :aria-label="hide2DOverlay ? '显示 2D 面板' : '隐藏 2D 面板'"
+          :aria-pressed="hide2DOverlay"
+          :class="{ 'is-on': hide2DOverlay }"
+          data-testid="editor-toggle-2d-overlay"
+          @click="store.toggleHide2DOverlay()"
+        />
+      </BaseTooltip>
       <BaseTooltip :content="theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'">
         <BaseButton
           type="ghost"
@@ -342,6 +388,40 @@ const collabBadge = computed(() => {
 }
 .is-on {
   color: #00b8d9 !important;
+}
+.mode-switch {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 2px;
+  border-radius: 7px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  gap: 2px;
+}
+.mode-btn {
+  height: 24px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+.mode-btn:hover {
+  color: #0f172a;
+}
+.mode-btn.active {
+  background: #00b8d9;
+  color: #fff;
+  font-weight: 600;
 }
 .collab {
   display: flex;

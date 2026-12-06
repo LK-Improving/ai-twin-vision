@@ -2,8 +2,9 @@
 import { computed, type Component } from 'vue';
 import type { WidgetNode } from '@dt/shared-types';
 defineOptions({ name: 'WidgetRenderer' });
-import { ComponentType } from '@dt/shared-types';
+import { ComponentType, resolveDataBindingMode } from '@dt/shared-types';
 import { getWidget } from '../registry';
+import { resolveTemplateProps } from './state-expr';
 
 const props = defineProps<{
   node: WidgetNode;
@@ -15,16 +16,62 @@ const props = defineProps<{
    * 预览层保持 false，按设计坐标 rect 绝对定位。
    */
   fill?: boolean;
+  bindingData?: ReadonlyMap<string, unknown>;
+  bindingErrors?: ReadonlyMap<string, string>;
+  /** 场景级全局变量，用于解析组件属性中的 `{{ expr }}` 表达式 */
+  stateVars?: Record<string, unknown>;
 }>();
 
 /** 查注册表拿到组件定义 */
 const def = computed(() => getWidget(props.node.type));
 const comp = computed<Component | undefined>(() => def.value?.component);
 
-/** 合并默认属性与节点属性 */
+/** 合并默认属性与节点属性，并响应式求值 `{{ expr }}` 表达式 */
 const mergedProps = computed<Record<string, unknown>>(() => {
   const base = def.value?.defaultProps ?? {};
-  return { ...base, ...(props.node.props ?? {}) };
+  const combined = { ...base, ...(props.node.props ?? {}) };
+  return props.stateVars ? resolveTemplateProps(combined, props.stateVars) : combined;
+});
+
+/** 编辑态使用节点自身静态数据；运行态数据由 DataRuntime 映射和转换。 */
+const widgetData = computed(() => {
+  const binding = props.node.dataBinding;
+  let value = props.bindingData?.has(props.node.id)
+    ? props.bindingData.get(props.node.id)
+    : props.data;
+  if (
+    !props.runtime &&
+    value === undefined &&
+    binding &&
+    resolveDataBindingMode(binding) === 'static'
+  ) {
+    value = binding.staticData;
+    if (binding.fieldMap && Object.keys(binding.fieldMap).length) {
+      const mapped: Record<string, unknown> = {};
+      for (const [key, path] of Object.entries(binding.fieldMap)) {
+        let current: unknown = value;
+        for (const part of path
+          .replace(/\[(\d+)\]/g, '.$1')
+          .split('.')
+          .filter(Boolean)) {
+          current = current == null ? undefined : (current as Record<string, unknown>)[part];
+        }
+        mapped[key] = current;
+      }
+      value = mapped;
+    }
+  }
+  // dataFields 的 data 是组件整个 data prop，而非传给组件的包装对象。
+  if (
+    binding?.fieldMap?.data &&
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    'data' in value
+  ) {
+    return (value as Record<string, unknown>).data;
+  }
+  return value;
 });
 
 /** 由 rect 生成绝对定位样式，并叠加 style 覆盖与 visible */
@@ -56,17 +103,28 @@ const hasContainerChildren = computed(
 
 <template>
   <div v-if="comp" :style="style" class="dt-widget">
-    <component :is="comp" :config="mergedProps" :data="data">
+    <component :is="comp" :config="mergedProps" :data="widgetData">
       <template v-if="hasContainerChildren">
         <WidgetRenderer
           v-for="child in node.children"
           :key="child.id"
           :node="child"
           :runtime="runtime"
-          :data="data"
+          :data="runtime ? child.props?.__data : undefined"
+          :binding-data="bindingData"
+          :binding-errors="bindingErrors"
+          :state-vars="stateVars"
         />
       </template>
     </component>
+    <span
+      v-if="bindingErrors?.has(node.id)"
+      class="dt-widget__script-error"
+      :title="bindingErrors.get(node.id)"
+      :aria-label="bindingErrors.get(node.id)"
+    >
+      脚本错误
+    </span>
   </div>
   <div v-else :style="style" class="dt-widget dt-widget--missing">
     未知组件类型：{{ node.type }}
@@ -76,6 +134,18 @@ const hasContainerChildren = computed(
 <style scoped>
 .dt-widget {
   box-sizing: border-box;
+}
+.dt-widget__script-error {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  z-index: 2;
+  padding: 2px 5px;
+  border-radius: 3px;
+  background: #7f1d1d;
+  color: white;
+  font: 11px/1.5 sans-serif;
+  pointer-events: auto;
 }
 .dt-widget--missing {
   display: flex;

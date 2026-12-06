@@ -48,6 +48,8 @@ const {
   canvasOffset,
   showGrid,
   showRuler,
+  interactionMode,
+  hide2DOverlay,
   perfStats,
   page,
 } = storeToRefs(store);
@@ -287,6 +289,7 @@ async function mountViewer(): Promise<void> {
   created.on('entity-state' as TwinEventName, onEntityState);
   created.on('entity-error' as TwinEventName, onEntityError);
   configurePure3D(created, store.engineConfig);
+  if (interactionMode.value === '3d') created.setPointerEnabled(true);
   reconcileEntities();
   bootstrapping = false;
   void created.applyConfig(deepClone(store.engineConfig));
@@ -332,6 +335,12 @@ onBeforeUnmount(() => {
 watch(engineConfig, applyConfigDebounced, { deep: true });
 watch(engineMode, (mode, previous) => {
   if (previous !== undefined && mode !== previous) void mountViewer();
+});
+watch(interactionMode, (mode) => {
+  const current = viewer.value;
+  if (!current) return;
+  if (mode === '3d') current.setPointerEnabled(true);
+  else configurePure3D(current, store.engineConfig);
 });
 watch(components, reconcileEntities, { deep: true });
 watch(
@@ -401,8 +410,13 @@ function measure(): void {
 
 // -------------------------------------------------------------- 缩放 / 平移 / 框选
 function onWheel(e: WheelEvent): void {
-  // 纯三维的滚轮留给 OrbitControls 缩放，不能 preventDefault 后再平移 2D 画布。
-  if (eventHitsPure3DLayer(e.target, threeRef.value, store.engineConfig)) return;
+  // 3D 视角模式或纯三维层：滚轮留给 3D 相机缩放，不拦截或平移 2D 画布。
+  if (
+    interactionMode.value === '3d' ||
+    eventHitsPure3DLayer(e.target, threeRef.value, store.engineConfig)
+  ) {
+    return;
+  }
   // Ctrl + 滚轮：以鼠标位置为中心缩放
   if (e.ctrlKey) {
     e.preventDefault();
@@ -432,8 +446,13 @@ const pan = useCanvasPan({
 });
 
 function onRootMouseDown(e: MouseEvent): void {
-  // 落在 three 层上的手势是旋转/缩放/平移相机。若仍走 2D 框选，松手时空选会清掉模型选中。
-  if (eventHitsPure3DLayer(e.target, threeRef.value, store.engineConfig)) return;
+  // 3D 视角模式或纯三维层：指针交给三维相机旋转/平移/拾取，不触发 2D 框选。
+  if (
+    interactionMode.value === '3d' ||
+    eventHitsPure3DLayer(e.target, threeRef.value, store.engineConfig)
+  ) {
+    return;
+  }
   // 中键或空格 + 左键：平移
   if (e.button === 1 || (spaceDown.value && e.button === 0)) {
     e.preventDefault();
@@ -557,7 +576,7 @@ const boxStyle = computed<Record<string, string>>(() => ({
       <!-- 三维层（Cesium + Three 双引擎画布）作为画布底板，置于 2D 组件之下 -->
       <div ref="threeRef" class="three-layer" />
       <WidgetCanvasLayer @update:guides="(g) => (guides = g)" />
-      <SelectionOverlay :scale="canvasScale" />
+      <SelectionOverlay v-if="interactionMode === '2d' && !hide2DOverlay" :scale="canvasScale" />
       <span class="board-size-label">{{ canvasW }} × {{ canvasH }}</span>
     </div>
 
@@ -624,7 +643,13 @@ const boxStyle = computed<Record<string, string>>(() => ({
     </div>
 
     <!-- 缩放提示 -->
-    <div class="canvas-hint">滚轮平移 · Ctrl+滚轮缩放 · 空格拖拽平移 · 拖拽空白框选</div>
+    <div class="canvas-hint">
+      {{
+        interactionMode === '3d'
+          ? '3D 视角模式：左键旋转 · 右键平移 · 滚轮缩放 · 点击拾取三维实体'
+          : '滚轮平移 · Ctrl+滚轮缩放 · 空格拖拽平移 · 拖拽空白框选'
+      }}
+    </div>
   </div>
 </template>
 

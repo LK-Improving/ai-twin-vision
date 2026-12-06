@@ -57,6 +57,23 @@
 
 **暂不默认纳入首版：**设备写控制、二维与三维双向连续同步、完整场景协同。协议版本与设备、安全策略、地图坐标与底图、协同冲突和离线语义均需在相应切片开始前确认。
 
+## 场景生成与编辑器体验重构 · P1（2026-12-04）
+
+依据[重构设计 v1.0](proposals/2026-12-04-09-48-场景生成与编辑器体验重构设计.md)第 4.2、4.4 节及验收项 6–8。本轮交付组件脚本数据绑定和二维组件预览；沿用场景 `layout` JSON 与现有接口，无数据库迁移或新接口。主要改动在 `packages/shared-types`、`packages/data-processor`、`packages/widgets` 及 `apps/frontend/builder`。
+
+- 前端单测 `pnpm --filter @dt/builder test`：107 项通过，含旧静态绑定、字段映射、脚本限流、跳过重叠执行及停止后不写入。沙箱单测 `pnpm --filter @dt/data-processor test`：21 项通过。`pnpm typecheck`（Windows 下工作区并发设为 1）：通过。
+- Chromium 浏览器回归 `pnpm exec playwright test e2e/scene-p1.spec.ts --project=chromium --no-deps --reporter=list`（`E2E_BASE_URL=http://127.0.0.1:5199`）：3 项通过。覆盖编辑试跑和保存请求、预览和公开访问每秒刷新、非法语法/死循环/网络请求的错误隔离，以及组件卡片、分栏预览、滚出视口卸载和侧栏悬浮。
+- 浏览器使用真实 Vue 页面、渲染器与 Worker，接口响应为固定测试数据，未实测后端发布落库、真实权限/IoT 链路或滚动帧率；上传、真实三维资产与 P2 不在本轮范围内。
+- 审查修复回归：切换模式或插入模板不再清空字段映射；显式删除可同步给在线和稍后加入的协作者，并支持撤销/重做（Pinia/Yjs、模拟传输）。IoT 面板试跑和预览页轮询改用 `GET /devices/:id/properties/latest?propertyCode=…`。上述缺陷已在修前用定向测试复现；修后全仓类型检查通过、前端回归 108 项通过、上述 Chromium 命令 5 项通过。未连接真实 IoT 服务或 Socket.IO 服务端。
+
+## 场景生成与编辑器体验重构 · P2（2026-12-04）
+
+依据[重构设计 v1.0](proposals/2026-12-04-09-48-场景生成与编辑器体验重构设计.md)第 2 节（功能 9–11）、第 4.5–4.6 节及验收项 9–10。已完成浏览器与前后端联调验收，详录见[场景生成与编辑器体验重构-P2验收.md](场景生成与编辑器体验重构-P2验收.md)。
+
+- 联调发现并修复 5 处问题：`SceneService.normalizeLayout()` 与 `editor.ts` `loadScene()` 遗漏 `stateVars` 导致编辑/预览/发布丢失全局变量、`EditorHeader.vue` 模式切换按钮折行截断、`WidgetCanvasLayer.vue` 多余 CSS 闭合括号、`openapi.json` 未同步 P2 DTO 字段。
+- 实测验证：`pnpm openapi:check`（57 路径 / 80 操作一致）、`pnpm typecheck` 全通过、`@dt/builder` 单测 21 文件 111 通过、`@dt/widget-server` AI/Scene 单测 6 套 131 通过（1 跳过）；Playwright 真实联调 `e2e/scene-p2.spec.ts` 1 项通过，回归 `e2e/scene-p1.spec.ts` + `e2e/widget-clipping.spec.ts` 9 项通过。
+- 未验证边界：浏览器联调采用 `planner=rule`，未调用外部真实 LLM / 视觉模型；SwiftShader 软件渲染满载下 `dataScript` 独占 Worker 首次冷启动会触发 1000ms 超时（P2-11 验证 `ctx.vars` 联动时关闭了测试场景的三维引擎）。
+
 ## 每轮交付与下一步
 
 1. 确认用户路径、范围和验收标准，记录修改前基线。

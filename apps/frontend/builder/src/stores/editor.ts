@@ -56,6 +56,9 @@ import {
 /** 右侧属性面板 Tab */
 export type RightTab = 'prop' | 'data' | 'event' | 'style';
 
+/** 编辑器画布交互模式：2D 排版 / 3D 视角 */
+export type EditorInteractionMode = '2d' | '3d';
+
 /** 对齐/分布操作类型 */
 export type AlignType =
   'left' | 'right' | 'top' | 'bottom' | 'centerH' | 'centerV' | 'distributeH' | 'distributeV';
@@ -119,6 +122,9 @@ export const useEditorStore = defineStore('editor', () => {
 
   /** 2D 大屏节点树 + 事件 + 变量 */
   const page = ref<PageSchema>(deepClone(EMPTY_PAGE_SCHEMA));
+  const scriptCanvasEnabled = ref(false);
+  const scriptCanvasData = ref(new Map<string, unknown>());
+  const scriptCanvasErrors = ref(new Map<string, string>());
 
   /** 组件库目录（GET /components 拉取，用于三维组件拖拽与类型解析） */
   const componentCatalog = ref<ComponentListItem[]>([]);
@@ -182,7 +188,12 @@ export const useEditorStore = defineStore('editor', () => {
         const node = findNode(page.value.nodes, patch.nodeId);
         if (!node) continue;
         for (const [keyPath, value] of Object.entries(patch.entries)) {
-          writePathValue(node as unknown as Record<string, unknown>, keyPath, value);
+          const fieldMapRemoval = value === null && keyPath.startsWith('dataBinding.fieldMap.');
+          writePathValue(
+            node as unknown as Record<string, unknown>,
+            keyPath,
+            fieldMapRemoval ? undefined : value,
+          );
           applied = true;
         }
       } else {
@@ -305,7 +316,19 @@ export const useEditorStore = defineStore('editor', () => {
   const showGrid = ref(true);
   const showRuler = ref(true);
   const previewMode = ref(false);
+  const interactionMode = ref<EditorInteractionMode>('2d');
+  const hide2DOverlay = ref(false);
   const activeRightTab = ref<RightTab>('prop');
+
+  function setInteractionMode(mode: EditorInteractionMode): void {
+    interactionMode.value = mode;
+  }
+  function toggleInteractionMode(): void {
+    interactionMode.value = interactionMode.value === '2d' ? '3d' : '2d';
+  }
+  function toggleHide2DOverlay(): void {
+    hide2DOverlay.value = !hide2DOverlay.value;
+  }
 
   /** 编辑器主题（light / dark），持久化到 localStorage */
   const theme = ref<'light' | 'dark'>(
@@ -548,6 +571,7 @@ export const useEditorStore = defineStore('editor', () => {
           nodes: deepClone(detail.layout?.nodes ?? []),
           events: deepClone(detail.layout?.events ?? []),
           variables: deepClone(detail.layout?.variables ?? []),
+          stateVars: deepClone(detail.layout?.stateVars ?? {}),
         });
       }
       if (!Array.isArray(engineConfig.value.layers)) {
@@ -753,13 +777,22 @@ export const useEditorStore = defineStore('editor', () => {
     if (rect) node.rect = { ...node.rect, ...rect };
     if (props) node.props = deepMerge(node.props ?? {}, props);
     if (collabSession) {
+      let collabPatch: Record<string, unknown> = patch;
+      if (patch.dataBinding && prevSnapshot?.dataBinding?.fieldMap) {
+        const fieldMap: Record<string, string | null> = { ...patch.dataBinding.fieldMap };
+        for (const key of Object.keys(prevSnapshot.dataBinding.fieldMap)) {
+          // 用可同步的删除标记覆盖场景快照中的旧值；单纯删除 Yjs 键对后来加入者不可见。
+          if (!Object.hasOwn(fieldMap, key)) fieldMap[key] = null;
+        }
+        collabPatch = { ...patch, dataBinding: { ...patch.dataBinding, fieldMap } };
+      }
       const replaceSubtrees = Object.prototype.hasOwnProperty.call(patch, 'style')
         ? ['style']
         : undefined;
       const changed = collabSession.applyLocalPatch(
         '2D',
         id,
-        patch as Record<string, unknown>,
+        collabPatch,
         prevSnapshot as unknown as Record<string, unknown>,
         replaceSubtrees ? { replaceSubtrees } : undefined,
       );
@@ -1432,6 +1465,9 @@ export const useEditorStore = defineStore('editor', () => {
     modelRetryTarget,
     modelRuntime,
     page,
+    scriptCanvasEnabled,
+    scriptCanvasData,
+    scriptCanvasErrors,
     layers,
     componentCatalog,
     componentDetails,
@@ -1450,6 +1486,11 @@ export const useEditorStore = defineStore('editor', () => {
     showGrid,
     showRuler,
     previewMode,
+    interactionMode,
+    hide2DOverlay,
+    setInteractionMode,
+    toggleInteractionMode,
+    toggleHide2DOverlay,
     activeRightTab,
     theme,
     toggleTheme,
