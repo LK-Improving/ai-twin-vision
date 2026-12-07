@@ -202,13 +202,13 @@ function submitAdd(): void {
 
 function addMultiPagePreset(): void {
   if (!variableList.value.some((v) => v.key === 'activePage')) {
-    store.upsertStateVar({
+    const ok = store.upsertStateVar({
       key: 'activePage',
       label: '当前页面/专题',
       type: 'string',
       defaultValue: '综合总览',
     });
-    toast.success('已添加多页变量 activePage');
+    if (ok) toast.success('已添加多页变量 activePage');
   } else {
     toast.info('变量 activePage 已存在');
   }

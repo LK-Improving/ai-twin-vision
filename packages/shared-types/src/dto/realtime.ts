@@ -46,6 +46,8 @@ export enum RealtimeServerEvent {
   COLLAB_MEMBERS = 'collab:members',
   /** 协同错误通知（权限不足、只读拦截、场景不存在等）：CollabErrorPayload */
   COLLAB_ERROR = 'collab:error',
+  /** 协同房间重置通知（如版本回滚导致房间状态清空，通知在线端放弃旧状态并重载）：CollabResetPayload */
+  COLLAB_RESET = 'collab:reset',
   /** 服务端错误（如鉴权失败后主动断开前通知） */
   ERROR = 'error',
 }
@@ -215,4 +217,11 @@ export interface CollabErrorPayload {
   sceneId?: string;
   code: CollabErrorCode;
   message: string;
+}
+
+/** 服务端下发协同房间重置通知（版本回滚后强制在线端放弃旧 Y.Doc 并重载场景） */
+export interface CollabResetPayload {
+  sceneId: string;
+  reason: 'rollback';
+  versionNo?: number;
 }

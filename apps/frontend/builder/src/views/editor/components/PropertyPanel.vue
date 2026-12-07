@@ -198,8 +198,9 @@ const selectedConfigValue = computed<Record<string, unknown>>(() => {
   return node.kind === '2D' ? (node.data.props ?? {}) : (node.data.componentConfig ?? {});
 });
 
-/** 标记场景配置已修改（进入脏状态，便于自动保存） */
+/** 标记场景配置已修改（进入脏状态，便于自动保存；只读态不标脏） */
 function touch(): void {
+  if (!store.collabCanEdit) return;
   store.dirty = true;
 }
 
@@ -236,6 +237,7 @@ const sourceProviderOptions = [
 
 // -------------------------------------------------------------- 影像/瓦片增删
 function addImagery(): void {
+  if (!store.collabCanEdit) return;
   engineConfig.value.cesium.imageryLayers.push({
     id: `img-${Date.now()}`,
     name: '新建底图',
@@ -247,12 +249,14 @@ function addImagery(): void {
   touch();
 }
 function removeImagery(id: string): void {
+  if (!store.collabCanEdit) return;
   engineConfig.value.cesium.imageryLayers = engineConfig.value.cesium.imageryLayers.filter(
     (l) => l.id !== id,
   );
   touch();
 }
 function addTileset(): void {
+  if (!store.collabCanEdit) return;
   engineConfig.value.cesium.tilesets.push({
     id: `tiles-${Date.now()}`,
     name: '新建 3D Tiles',
@@ -262,6 +266,7 @@ function addTileset(): void {
   touch();
 }
 function removeTileset(id: string): void {
+  if (!store.collabCanEdit) return;
   engineConfig.value.cesium.tilesets = engineConfig.value.cesium.tilesets.filter(
     (t) => t.id !== id,
   );
@@ -269,6 +274,10 @@ function removeTileset(id: string): void {
 }
 
 function captureCamera(): void {
+  if (!store.collabCanEdit) {
+    store.captureCameraView(currentCamera.value);
+    return;
+  }
   store.captureCameraView(currentCamera.value);
   toast.success('已取当前相机视角');
 }
@@ -355,8 +364,12 @@ function onVisibleExprChange(raw: string | number | null): void {
     <div class="panel-body">
       <!-- 属性 -->
       <div v-if="activeRightTab === 'prop'" class="tab-pane">
-        <!-- 无选中：场景级配置 -->
-        <div v-if="!selectedNode" class="scene-config">
+        <!-- 无选中：场景级配置（只读模式下整区禁用交互，防止 v-model 直接改写 engineConfig） -->
+        <div
+          v-if="!selectedNode"
+          class="scene-config"
+          :class="{ 'is-readonly': !store.collabCanEdit }"
+        >
           <section class="cfg-block">
             <h4>画布模式</h4>
             <div class="cfg-row">
@@ -884,6 +897,10 @@ function onVisibleExprChange(raw: string | number | null): void {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+.scene-config.is-readonly {
+  pointer-events: none;
+  opacity: 0.72;
 }
 .scene-config .cfg-block {
   border: 1px solid #eef1f5;

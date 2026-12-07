@@ -54,6 +54,10 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
   ) {}
 
   afterInit(): void {
+    this.collabService.setOnRoomReset((notice) => {
+      this.server?.to(notice.roomKey).emit(RealtimeServerEvent.COLLAB_RESET, notice.payload);
+      this.server?.in(notice.roomKey).socketsLeave(notice.roomKey);
+    });
     this.logger.log('实时推送网关已就绪（/socket.io）');
   }
 

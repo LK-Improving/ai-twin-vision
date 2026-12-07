@@ -15,6 +15,7 @@ import {
   type CollabJoinPayload,
   type CollabLeavePayload,
   type CollabMembersPayload,
+  type CollabResetPayload,
   type CollabSyncPayload,
   type CollabUpdateClientPayload,
   type CollabUpdateServerPayload,
@@ -35,6 +36,7 @@ export type CollabSyncHandler = (payload: CollabSyncPayload) => void;
 export type CollabUpdateHandler = (payload: CollabUpdateServerPayload) => void;
 export type CollabMembersHandler = (payload: CollabMembersPayload) => void;
 export type CollabErrorHandler = (payload: CollabErrorPayload) => void;
+export type CollabResetHandler = (payload: CollabResetPayload) => void;
 
 class RealtimeClient {
   private socket: Socket | null = null;
@@ -51,6 +53,7 @@ class RealtimeClient {
   private collabUpdateHandlers = new Set<CollabUpdateHandler>();
   private collabMembersHandlers = new Set<CollabMembersHandler>();
   private collabErrorHandlers = new Set<CollabErrorHandler>();
+  private collabResetHandlers = new Set<CollabResetHandler>();
   /** Access Token 主动续期定时器 */
   private authTimer: number | null = null;
   /**
@@ -150,6 +153,10 @@ class RealtimeClient {
 
       socket.on(RealtimeServerEvent.COLLAB_ERROR, (payload: CollabErrorPayload) => {
         this.collabErrorHandlers.forEach((h) => h(payload));
+      });
+
+      socket.on(RealtimeServerEvent.COLLAB_RESET, (payload: CollabResetPayload) => {
+        this.collabResetHandlers.forEach((h) => h(payload));
       });
 
       socket.on(RealtimeServerEvent.ERROR, (payload: { message?: string }) => {
@@ -323,6 +330,11 @@ class RealtimeClient {
     return () => this.collabErrorHandlers.delete(handler);
   }
 
+  onCollabReset(handler: CollabResetHandler): () => void {
+    this.collabResetHandlers.add(handler);
+    return () => this.collabResetHandlers.delete(handler);
+  }
+
   /**
    * 主动续期握手令牌。
    *
@@ -369,6 +381,7 @@ class RealtimeClient {
     this.collabUpdateHandlers.clear();
     this.collabMembersHandlers.clear();
     this.collabErrorHandlers.clear();
+    this.collabResetHandlers.clear();
   }
 
   /** 重连后重放全部订阅 */

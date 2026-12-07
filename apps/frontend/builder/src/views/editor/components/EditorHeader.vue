@@ -12,7 +12,6 @@ import { SCENE_STATUS_TEXT, SceneStatus } from '@dt/shared-types';
 import BaseButton from '@/components/ui/BaseButton.vue';
 import BaseTooltip from '@/components/ui/BaseTooltip.vue';
 import BaseInput from '@/components/ui/BaseInput.vue';
-import BaseModal from '@/components/ui/BaseModal.vue';
 import BaseDrawer from '@/components/ui/BaseDrawer.vue';
 import PublishDialog from './PublishDialog.vue';
 import VersionHistoryDrawer from './VersionHistoryDrawer.vue';
@@ -77,12 +76,16 @@ function goBack(): void {
 }
 
 function onNameDblClick(): void {
+  if (!collabCanEdit.value) return;
   nameDraft.value = sceneDetail.value?.name ?? '';
   editingName.value = true;
 }
 
 function commitName(): void {
-  if (!sceneDetail.value) return;
+  if (!sceneDetail.value || !collabCanEdit.value) {
+    editingName.value = false;
+    return;
+  }
   const v = nameDraft.value.trim();
   if (v && v !== sceneDetail.value.name) {
     sceneDetail.value.name = v;
@@ -104,7 +107,7 @@ const collabBadge = computed(() => {
           cls: 'collab-on',
           title: 'Yjs 多人协同已连接',
         }
-      : { label: '协同只读', cls: 'collab-ro', title: '当前账号仅有查看权限，无法编辑节点属性' };
+      : { label: '协同只读', cls: 'collab-ro', title: '当前账号仅有查看权限，无法修改场景内容' };
   }
   if (collabStatus.value === 'reconnecting' || collabStatus.value === 'connecting') {
     if (collabMembers.value.length <= 1) {
@@ -305,12 +308,19 @@ const collabBadge = computed(() => {
         size="sm"
         icon="save"
         :loading="saving"
-        :class="{ 'save-hot': dirty }"
+        :disabled="!collabCanEdit"
+        :class="{ 'save-hot': dirty && collabCanEdit }"
         @click="store.save()"
       >
         保存
       </BaseButton>
-      <BaseButton type="primary" size="sm" icon="rocket" @click="showPublish = true">
+      <BaseButton
+        type="primary"
+        size="sm"
+        icon="rocket"
+        :disabled="!collabCanEdit"
+        @click="showPublish = true"
+      >
         发布
       </BaseButton>
     </div>

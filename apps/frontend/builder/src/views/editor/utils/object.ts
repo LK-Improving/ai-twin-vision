@@ -59,13 +59,14 @@ export function assignMerge<T extends Record<string, unknown>>(target: T, patch:
   }
 }
 
-/** 单调递增序号，避免纯随机造成冲突 */
+/** 单调递增序号，配合随机片段避免多客户端同毫秒新增冲突 */
 let _seq = 0;
 
-/** 生成带前缀的唯一 ID（时间基数 + 自增序号，足够编辑期唯一） */
+/** 生成带前缀的唯一 ID（时间基数 + 随机片段 + 自增序号，防止多端协同同毫秒撞 ID） */
 export function uid(prefix = 'n'): string {
   _seq += 1;
-  return `${prefix}_${Date.now().toString(36)}_${_seq.toString(36)}`;
+  const rand = Math.random().toString(36).slice(2, 6);
+  return `${prefix}_${Date.now().toString(36)}_${rand}_${_seq.toString(36)}`;
 }
 
 /**

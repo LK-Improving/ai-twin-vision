@@ -99,8 +99,8 @@ function quickBindNavTabs(): void {
       .filter(Boolean);
     if (parsed[0]) firstTab = parsed[0];
   }
-  store.quickBindNavTabsVariable(node.value.id, 'activePage', firstTab);
-  toast.success('已绑定：切换标签与变量 activePage 双向联动');
+  const ok = store.quickBindNavTabsVariable(node.value.id, 'activePage', firstTab);
+  if (ok) toast.success('已绑定：切换标签与变量 activePage 双向联动');
 }
 
 const showScript = ref(false);
@@ -139,6 +139,10 @@ function updateParams(
 
 /** 取当前相机视角写入 CAMERA_FLY_TO 参数 */
 function captureView(bindingId: string, action: EventAction): void {
+  if (!store.collabCanEdit) {
+    updateParams(bindingId, action, { view: { ...currentCamera.value } });
+    return;
+  }
   updateParams(bindingId, action, { view: { ...currentCamera.value } });
   toast.success('已写入当前相机视角');
 }

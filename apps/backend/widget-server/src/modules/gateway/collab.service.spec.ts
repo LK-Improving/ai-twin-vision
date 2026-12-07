@@ -172,7 +172,7 @@ describe('CollabService（Yjs 多人协同后端服务）', () => {
     expect(badRes.ok).toBe(false);
     if (!badRes.ok) expect(badRes.code).toBe('INVALID_UPDATE');
 
-    const hugeRes = await svc.applyClientUpdate(editorA, SCENE_ID, 'A'.repeat(400_000));
+    const hugeRes = await svc.applyClientUpdate(editorA, SCENE_ID, 'A'.repeat(750_000));
     expect(hugeRes.ok).toBe(false);
     if (!hugeRes.ok) expect(hugeRes.code).toBe('PAYLOAD_TOO_LARGE');
 
@@ -219,9 +219,27 @@ describe('CollabService（Yjs 多人协同后端服务）', () => {
       expect(props['props.color']).toBe('#00eaff');
     }
 
-    // 版本回滚后重置房间：清空持久化记录与内存文档，新加入不再带回旧属性
-    await svc2.resetRoom(TENANT_A, SCENE_ID);
+    // 版本回滚后重置房间：清空持久化记录、驱逐旧在线成员、触发广播回调，且拦截旧端残留上行
+    const resetNotices: Array<{ roomKey: string; sceneId: string; versionNo?: number }> = [];
+    svc2.setOnRoomReset((notice) => {
+      resetNotices.push({
+        roomKey: notice.roomKey,
+        sceneId: notice.payload.sceneId,
+        versionNo: notice.payload.versionNo,
+      });
+    });
+    await svc2.resetRoom(TENANT_A, SCENE_ID, { reason: 'rollback', versionNo: 2 });
     expect(persistedDocs.has(SCENE_ID)).toBe(false);
+    expect(svc2.getActiveRoomCount()).toBe(0);
+    expect(resetNotices).toEqual([
+      { roomKey: svc2.collabRoomKey(TENANT_A, SCENE_ID), sceneId: SCENE_ID, versionNo: 2 },
+    ]);
+
+    // 旧端未重载前若尝试上行旧更新，立即被 NOT_JOINED 拦截，绝不污染回滚版本
+    const staleUpdateRes = await svc2.applyClientUpdate(editorA, SCENE_ID, updateFromA);
+    expect(staleUpdateRes.ok).toBe(false);
+    if (!staleUpdateRes.ok) expect(staleUpdateRes.code).toBe('NOT_JOINED');
+
     const afterReset = await svc2.joinRoom(editorB, SCENE_ID);
     expect(afterReset.ok).toBe(true);
     if (afterReset.ok) {
@@ -271,5 +289,63 @@ describe('CollabService（Yjs 多人协同后端服务）', () => {
     expect(awBad?.members[0].selectedNodeId).toBeNull();
 
     await svc.flushAllAndDestroy();
+  });
+
+  it('阶段 6.4：完整画布结构多 Map（节点增删、排序、事件、stateVars）并发合并并跨重启恢复', async () => {
+    const svc1 = createService();
+    await svc1.joinRoom(editorA, SCENE_ID);
+    await svc1.joinRoom(editorB, SCENE_ID);
+
+    const updateA = encodeDocUpdate((doc) => {
+      doc.getMap('nodes2D').set('w-new-a', {
+        id: 'w-new-a',
+        type: 'TEXT',
+        name: 'A新增卡片',
+        rect: { x: 40, y: 40, width: 200, height: 80 },
+        props: { text: 'Hello' },
+      });
+      doc.getMap('nodeMeta').set('2D:w-new-a::deleted', false);
+      doc.getMap('nodeMeta').set('2D:w-new-a::order', 'N');
+      doc.getMap('eventBindings').set('ev-1::exists', true);
+      doc.getMap('eventBindings').set('ev-1::sourceId', 'w-new-a');
+      doc.getMap('eventBindings').set('ev-1::event', 'click');
+    });
+
+    const updateB = encodeDocUpdate((doc) => {
+      doc.getMap('nodes3D').set('c-new-b', {
+        id: 'c-new-b',
+        sceneId: SCENE_ID,
+        componentId: 'comp-1',
+        name: 'B新增模型',
+        componentConfig: {},
+        position: {},
+        layerId: 'layer-model',
+        sortOrder: 0,
+      });
+      doc.getMap('nodeMeta').set('3D:c-new-b::deleted', false);
+      doc.getMap('stateVars').set('activePage::exists', true);
+      doc.getMap('stateVars').set('activePage::type', 'string');
+      doc.getMap('stateVars').set('activePage::value', '环保监管');
+    });
+
+    expect((await svc1.applyClientUpdate(editorA, SCENE_ID, updateA)).ok).toBe(true);
+    expect((await svc1.applyClientUpdate(editorB, SCENE_ID, updateB)).ok).toBe(true);
+
+    // 重启并由新服务实例恢复完整画布协同文档
+    await svc1.flushAllAndDestroy();
+    const svc2 = createService();
+    const restored = await svc2.joinRoom(editorA, SCENE_ID);
+    expect(restored.ok).toBe(true);
+    if (restored.ok) {
+      const checkDoc = new Y.Doc();
+      Y.applyUpdate(checkDoc, new Uint8Array(Buffer.from(restored.sync.state, 'base64')));
+      expect(checkDoc.getMap('nodes2D').has('w-new-a')).toBe(true);
+      expect(checkDoc.getMap('nodes3D').has('c-new-b')).toBe(true);
+      expect(checkDoc.getMap('eventBindings').get('ev-1::event')).toBe('click');
+      expect(checkDoc.getMap('stateVars').get('activePage::value')).toBe('环保监管');
+      checkDoc.destroy();
+    }
+
+    await svc2.flushAllAndDestroy();
   });
 });
