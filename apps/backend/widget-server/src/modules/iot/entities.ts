@@ -1,6 +1,6 @@
-import { Column, Entity, Index, PrimaryColumn } from 'typeorm';
+import { Column, Entity, Index, PrimaryColumn, PrimaryGeneratedColumn } from 'typeorm';
 import { BaseEntity } from '../../common/entities/base.entity';
-import type { AlertRuleItem } from '@dt/shared-types';
+import type { AlertRuleItem, DeviceCommandStatus, DeviceCommandValue } from '@dt/shared-types';
 
 /** IoT 设备表 iot_device */
 @Entity('iot_device')
@@ -160,4 +160,68 @@ export class AlertEventEntity {
 
   @Column({ name: 'handled_by', type: 'uuid', nullable: true })
   handledBy: string | null;
+}
+
+/** 受控设备写指令审计与回执表 iot_device_command（阶段 6.3） */
+@Entity('iot_device_command')
+@Index('idx_device_command_device_time', ['deviceId', 'requestedAt'])
+@Index('idx_device_command_tenant_time', ['tenantId', 'requestedAt'])
+export class DeviceCommandEntity {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Column({ name: 'tenant_id', type: 'uuid' })
+  tenantId: string;
+
+  @Column({ name: 'device_id', type: 'uuid' })
+  deviceId: string;
+
+  @Column({ name: 'device_code', length: 100 })
+  deviceCode: string;
+
+  @Column({ name: 'protocol', length: 20 })
+  protocol: string;
+
+  @Column({ name: 'property_code', length: 100 })
+  propertyCode: string;
+
+  @Column({ name: 'target_value', type: 'jsonb' })
+  targetValue: DeviceCommandValue;
+
+  @Column({ name: 'previous_value', type: 'jsonb', nullable: true })
+  previousValue: DeviceCommandValue | null;
+
+  @Column({ name: 'actual_value', type: 'jsonb', nullable: true })
+  actualValue: DeviceCommandValue | null;
+
+  /** PENDING | ACKED | FAILED | TIMEOUT | REJECTED */
+  @Column({ name: 'status', length: 20, default: 'PENDING' })
+  status: DeviceCommandStatus;
+
+  @Column({ name: 'receipt_code', type: 'varchar', length: 64, nullable: true })
+  receiptCode: string | null;
+
+  @Column({ name: 'receipt_message', type: 'varchar', length: 500, nullable: true })
+  receiptMessage: string | null;
+
+  @Column({ name: 'reason', type: 'varchar', length: 300, nullable: true })
+  reason: string | null;
+
+  @Column({ name: 'operator_id', type: 'uuid' })
+  operatorId: string;
+
+  @Column({ name: 'operator_name', length: 100 })
+  operatorName: string;
+
+  @Column({ name: 'client_ip', type: 'varchar', length: 45, nullable: true })
+  clientIp: string | null;
+
+  @Column({ name: 'latency_ms', type: 'int', nullable: true })
+  latencyMs: number | null;
+
+  @Column({ name: 'requested_at', type: 'timestamptz', default: () => 'NOW()' })
+  requestedAt: Date;
+
+  @Column({ name: 'completed_at', type: 'timestamptz', nullable: true })
+  completedAt: Date | null;
 }

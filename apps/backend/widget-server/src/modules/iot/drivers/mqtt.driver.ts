@@ -1,7 +1,14 @@
 import { Logger } from '@nestjs/common';
 import mqtt, { type ISubscriptionMap, type MqttClient } from 'mqtt';
-import type { DeviceSubscription, DriverContext, ProtocolDriver } from './driver';
-import { parseTelemetryPayload, topicToRegExp } from './driver';
+import {
+  DriverWriteError,
+  parseTelemetryPayload,
+  topicToRegExp,
+  type DeviceSubscription,
+  type DriverContext,
+  type DriverWriteResult,
+  type ProtocolDriver,
+} from './driver';
 
 export interface MqttBrokerOptions {
   /** mqtt://host:port 或 mqtts://（TLS） */
@@ -88,6 +95,84 @@ export class MqttDriver implements ProtocolDriver {
       client.end(false, {}, () => resolve());
     });
     this.logger.log(`MQTT 连接已关闭：${this.broker.url}`);
+  }
+
+  /** 受控通过 MQTT 下行指令主题发布属性写控制（需设备显式配置 commandTopic） */
+  async writeProperty(
+    device: DeviceSubscription,
+    propertyCode: string,
+    value: number | boolean,
+    timeoutMs = 5_000,
+  ): Promise<DriverWriteResult> {
+    const cfg = device.config ?? {};
+    const commandTopic = typeof cfg.commandTopic === 'string' ? cfg.commandTopic.trim() : '';
+    if (!commandTopic) {
+      throw new DriverWriteError(
+        `MQTT 设备 ${device.deviceCode} 未配置 commandTopic，禁止下发写控制`,
+        'NOT_ALLOWED',
+        'COMMAND_TOPIC_NOT_CONFIGURED',
+      );
+    }
+    if (commandTopic.includes('+') || commandTopic.includes('#')) {
+      throw new DriverWriteError(
+        `MQTT 设备 ${device.deviceCode} 的 commandTopic 包含通配符（+/#），禁止向通配主题发布指令`,
+        'NOT_ALLOWED',
+        'INVALID_COMMAND_TOPIC',
+      );
+    }
+    if (Array.isArray(cfg.writablePoints)) {
+      const allowed = cfg.writablePoints.map((p) => String(p).trim()).filter(Boolean);
+      if (!allowed.includes(propertyCode)) {
+        throw new DriverWriteError(
+          `MQTT 设备 ${device.deviceCode} 点位 ${propertyCode} 不在 writablePoints 白名单内`,
+          'NOT_ALLOWED',
+          'POINT_READ_ONLY',
+        );
+      }
+    }
+    const client = this.client;
+    if (!client || !client.connected) {
+      throw new DriverWriteError(
+        `MQTT Broker 未连接（${this.broker.url}）`,
+        'FAILED',
+        'NOT_CONNECTED',
+      );
+    }
+
+    const payload = JSON.stringify({
+      deviceCode: device.deviceCode,
+      propertyCode,
+      value,
+      timestamp: new Date().toISOString(),
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => {
+          reject(new DriverWriteError(`MQTT 指令发布超时（${timeoutMs}ms）`, 'TIMEOUT', 'TIMEOUT'));
+        },
+        Math.max(500, timeoutMs),
+      );
+      timer.unref?.();
+
+      client.publish(commandTopic, payload, { qos: 1 }, (err) => {
+        clearTimeout(timer);
+        if (err) {
+          reject(
+            new DriverWriteError(`MQTT 指令发布失败：${err.message}`, 'FAILED', 'PUBLISH_ERROR'),
+          );
+          return;
+        }
+        resolve();
+      });
+    });
+
+    return {
+      receiptCode: 'PUBACK',
+      receiptMessage: `MQTT 指令已发布至 ${commandTopic}（QoS 1，待设备上报新遥测确认）`,
+      // MQTT PUBACK 仅表示 Broker 已签收，不代表设备端已回读确认，避免污染遥测与审计回读值
+      actualValue: null,
+    };
   }
 
   private handleMessage(topic: string, payload: Buffer): void {

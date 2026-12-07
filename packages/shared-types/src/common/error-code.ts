@@ -59,6 +59,12 @@ export enum BizCode {
   DEVICE_NOT_FOUND = 40010,
   DEVICE_OFFLINE = 40011,
   ALERT_RULE_INVALID = 40012,
+  /** 点位未开放写控制、协议不支持写操作或写入值超出安全范围 */
+  DEVICE_WRITE_NOT_ALLOWED = 40013,
+  /** 设备指令下发失败或被设备端拒绝 */
+  DEVICE_COMMAND_FAILED = 40014,
+  /** 设备指令下发超时未收到回执 */
+  DEVICE_COMMAND_TIMEOUT = 40015,
   SCRIPT_EXECUTE_FAILED = 40020,
 
   // ---------- 31000-31999 对话式生成（AI 场景）模块 ----------
@@ -144,6 +150,9 @@ export const BIZ_CODE_MESSAGE: Record<number, string> = {
   [BizCode.DEVICE_NOT_FOUND]: '设备不存在',
   [BizCode.DEVICE_OFFLINE]: '设备离线',
   [BizCode.ALERT_RULE_INVALID]: '告警规则非法',
+  [BizCode.DEVICE_WRITE_NOT_ALLOWED]: '该设备点位未开放写控制或写入值超出允许范围',
+  [BizCode.DEVICE_COMMAND_FAILED]: '设备控制指令下发失败',
+  [BizCode.DEVICE_COMMAND_TIMEOUT]: '设备控制指令等待回执超时',
   [BizCode.SCRIPT_EXECUTE_FAILED]: '脚本执行失败',
 
   [BizCode.FILE_TYPE_NOT_ALLOWED]: '不允许的文件类型',
@@ -183,16 +192,19 @@ export function toHttpStatus(code: number): number {
   if (code === BizCode.PERMISSION_DENIED || code === BizCode.TENANT_EXPIRED) {
     return 403;
   }
-  // Ion 资产白名单不命中是调用方的越权尝试，不是服务故障，必须留在 4xx
-  if (code === BizCode.CESIUM_ION_ASSET_NOT_ALLOWED) {
+  // Ion 资产白名单不命中或禁止写控制均属于调用方越权尝试，保留 403
+  if (code === BizCode.CESIUM_ION_ASSET_NOT_ALLOWED || code === BizCode.DEVICE_WRITE_NOT_ALLOWED) {
     return 403;
   }
-  // 未配置 = 能力不具备（503）；上游签发失败 = 网关类错误（502）
+  // 未配置 = 能力不具备（503）；上游签发/设备下发失败 = 网关类错误（502）；设备指令超时 = 504
   if (code === BizCode.CESIUM_ION_NOT_CONFIGURED) {
     return 503;
   }
-  if (code === BizCode.CESIUM_ION_ENDPOINT_FAILED) {
+  if (code === BizCode.CESIUM_ION_ENDPOINT_FAILED || code === BizCode.DEVICE_COMMAND_FAILED) {
     return 502;
+  }
+  if (code === BizCode.DEVICE_COMMAND_TIMEOUT) {
+    return 504;
   }
   if (
     code === BizCode.SCENE_NOT_FOUND ||

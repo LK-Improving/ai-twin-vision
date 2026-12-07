@@ -1,15 +1,21 @@
 import { Logger } from '@nestjs/common';
 import * as net from 'node:net';
-import type {
-  DeviceSubscription,
-  DriverContext,
-  ParsedTelemetryPoint,
-  ProtocolDriver,
+import {
+  DriverWriteError,
+  type DeviceSubscription,
+  type DriverContext,
+  type DriverWriteResult,
+  type ParsedTelemetryPoint,
+  type ProtocolDriver,
 } from './driver';
 import {
   buildReadRegistersRequest,
+  buildWriteMultipleRegistersRequest,
+  buildWriteSingleRegisterRequest,
   decodeReadRegistersResponse,
   decodeRegisterValue,
+  decodeWriteRegisterResponse,
+  encodeRegisterValue,
   extractModbusTcpFrames,
   parseModbusDeviceConfig,
   registerCountForType,
@@ -105,6 +111,128 @@ export class ModbusTcpDriver implements ProtocolDriver {
     this.destroySocket();
     this.recvBuffer = Buffer.alloc(0);
     this.logger.log(`Modbus TCP 连接已停止：${this.endpointKey}`);
+  }
+
+  /** 受控写入保持寄存器（仅允许显式声明 writable: true 且为 FC03 的点位，支持 FC06/FC16 并回读确认） */
+  async writeProperty(
+    device: DeviceSubscription,
+    propertyCode: string,
+    value: number | boolean,
+    timeoutMs?: number,
+  ): Promise<DriverWriteResult> {
+    const bound = this.devices.find((d) => d.subscription.deviceId === device.deviceId);
+    const point = bound?.config.points.find((p) => p.propertyCode === propertyCode);
+    if (!bound || !point) {
+      throw new DriverWriteError(
+        `Modbus 设备 ${device.deviceCode} 未配置点位 ${propertyCode}`,
+        'NOT_ALLOWED',
+        'POINT_NOT_FOUND',
+      );
+    }
+    if (!point.writable) {
+      throw new DriverWriteError(
+        `Modbus 点位 ${propertyCode} 未开启 writable，默认禁止写入`,
+        'NOT_ALLOWED',
+        'POINT_READ_ONLY',
+      );
+    }
+    if (point.functionCode !== 3) {
+      throw new DriverWriteError(
+        `Modbus 点位 ${propertyCode} 为只读输入寄存器（FC04），不支持写入`,
+        'NOT_ALLOWED',
+        'INPUT_REGISTER_READ_ONLY',
+      );
+    }
+
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      throw new DriverWriteError(
+        `Modbus 保持寄存器点位 ${propertyCode} 仅接受有限数值，不允许写入 ${typeof value}`,
+        'NOT_ALLOWED',
+        'VALUE_INVALID',
+      );
+    }
+    const numericValue = value;
+    if (point.min !== undefined && numericValue < point.min) {
+      throw new DriverWriteError(
+        `Modbus 点位 ${propertyCode} 写入值 ${numericValue} 低于下限 ${point.min}`,
+        'NOT_ALLOWED',
+        'OUT_OF_RANGE',
+      );
+    }
+    if (point.max !== undefined && numericValue > point.max) {
+      throw new DriverWriteError(
+        `Modbus 点位 ${propertyCode} 写入值 ${numericValue} 超过上限 ${point.max}`,
+        'NOT_ALLOWED',
+        'OUT_OF_RANGE',
+      );
+    }
+
+    let registerBytes: Buffer;
+    try {
+      registerBytes = encodeRegisterValue(numericValue, point.dataType, point.scale, point.offset);
+    } catch (err) {
+      throw new DriverWriteError(
+        err instanceof Error ? err.message : String(err),
+        'NOT_ALLOWED',
+        'ENCODE_INVALID',
+      );
+    }
+
+    const effectiveTimeout = Math.max(300, timeoutMs ?? bound.config.timeoutMs);
+    const txId = this.nextTransactionId();
+    const isSingle = registerBytes.length === 2;
+    const fc = isSingle ? 6 : 16;
+    const packet = isSingle
+      ? buildWriteSingleRegisterRequest(txId, bound.config.unitId, point.address, registerBytes)
+      : buildWriteMultipleRegistersRequest(txId, bound.config.unitId, point.address, registerBytes);
+
+    let frame: ModbusTcpFrame;
+    try {
+      frame = await this.sendRequest(txId, packet, effectiveTimeout, '写入');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isTimeout = msg.includes('超时');
+      throw new DriverWriteError(
+        msg,
+        isTimeout ? 'TIMEOUT' : 'FAILED',
+        isTimeout ? 'TIMEOUT' : 'IO_ERROR',
+      );
+    }
+
+    try {
+      decodeWriteRegisterResponse(
+        frame,
+        fc,
+        point.address,
+        isSingle ? registerBytes.readUInt16BE(0) : registerBytes.length / 2,
+        bound.config.unitId,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const codeMatch = /code=(0x[0-9a-f]+)/i.exec(msg);
+      throw new DriverWriteError(
+        msg,
+        codeMatch?.[1] === '0x01' ? 'NOT_ALLOWED' : 'FAILED',
+        codeMatch?.[1] ?? `FC${fc}_ERROR`,
+      );
+    }
+
+    let actualValue: number | null = null;
+    try {
+      actualValue = await this.readPoint(bound.config.unitId, point, effectiveTimeout);
+    } catch {
+      // 写响应已确认，回读失败时置 null，不以目标值冒充回读值
+      actualValue = null;
+    }
+
+    return {
+      receiptCode: `FC${String(fc).padStart(2, '0')}`,
+      receiptMessage:
+        actualValue !== null
+          ? `Modbus 寄存器写入成功并已回读确认（FC${String(fc).padStart(2, '0')}，addr=${point.address}）`
+          : `Modbus 寄存器写入已确认（FC${String(fc).padStart(2, '0')}，addr=${point.address}，未完成回读）`,
+      actualValue,
+    };
   }
 
   private connect(): void {
@@ -276,7 +404,12 @@ export class ModbusTcpDriver implements ProtocolDriver {
     return decodeRegisterValue(regBytes, mapping.dataType, mapping.scale, mapping.offset);
   }
 
-  private sendRequest(txId: number, packet: Buffer, timeoutMs: number): Promise<ModbusTcpFrame> {
+  private sendRequest(
+    txId: number,
+    packet: Buffer,
+    timeoutMs: number,
+    actionLabel: '读取' | '写入' = '读取',
+  ): Promise<ModbusTcpFrame> {
     return new Promise<ModbusTcpFrame>((resolve, reject) => {
       if (!this.socket || !this.connected || this.stopped) {
         reject(new Error(`Modbus TCP 未连接（${this.endpointKey}）`));
@@ -285,7 +418,7 @@ export class ModbusTcpDriver implements ProtocolDriver {
 
       const timer = setTimeout(() => {
         this.pending.delete(txId);
-        reject(new Error(`Modbus 读取超时（${timeoutMs}ms）`));
+        reject(new Error(`Modbus ${actionLabel}超时（${timeoutMs}ms）`));
       }, timeoutMs);
       timer.unref?.();
 

@@ -1,7 +1,11 @@
 import {
   buildReadRegistersRequest,
+  buildWriteMultipleRegistersRequest,
+  buildWriteSingleRegisterRequest,
   decodeReadRegistersResponse,
   decodeRegisterValue,
+  decodeWriteRegisterResponse,
+  encodeRegisterValue,
   extractModbusTcpFrames,
   normalizeModbusAddress,
   parseModbusDeviceConfig,
@@ -200,6 +204,33 @@ describe('modbus-tcp.protocol', () => {
       const f32 = Buffer.alloc(4);
       f32.writeFloatBE(128.5, 0);
       expect(decodeRegisterValue(f32, 'float32', 1, 0)).toBe(128.5);
+    });
+  });
+
+  describe('受控写寄存器编解码（FC06 / FC16）', () => {
+    it('按 scale/offset 反算编码并正确拼装与校验 FC06 / FC16 帧', () => {
+      const u16 = encodeRegisterValue(72.5, 'uint16', 0.1, 0);
+      expect(u16.readUInt16BE(0)).toBe(725);
+      const req6 = buildWriteSingleRegisterRequest(12, 1, 4, u16);
+      expect(req6.readUInt8(7)).toBe(6);
+      expect(req6.readUInt16BE(8)).toBe(4);
+      expect(req6.readUInt16BE(10)).toBe(725);
+      const { frames: f6 } = extractModbusTcpFrames(req6);
+      expect(() => decodeWriteRegisterResponse(f6[0], 6, 4, 725, 1)).not.toThrow();
+
+      const f32 = encodeRegisterValue(128.5, 'float32', 1, 0);
+      const req16 = buildWriteMultipleRegistersRequest(13, 1, 10, f32);
+      expect(req16.readUInt8(7)).toBe(16);
+      expect(req16.readUInt16BE(10)).toBe(2);
+      expect(req16.readUInt8(12)).toBe(4);
+      const resp16 = Buffer.from([
+        0x00, 0x0d, 0x00, 0x00, 0x00, 0x06, 0x01, 0x10, 0x00, 0x0a, 0x00, 0x02,
+      ]);
+      const { frames: f16 } = extractModbusTcpFrames(resp16);
+      expect(() => decodeWriteRegisterResponse(f16[0], 16, 10, 2, 1)).not.toThrow();
+
+      expect(() => encodeRegisterValue(-1, 'uint16', 1, 0)).toThrow(/越界/);
+      expect(() => encodeRegisterValue(1e39, 'float32', 1, 0)).toThrow(/溢出/);
     });
   });
 });

@@ -144,6 +144,7 @@ export const Permissions = {
   DATASOURCE_MANAGE: 'datasource:manage',
   DEVICE_VIEW: 'device:view',
   DEVICE_MANAGE: 'device:manage',
+  DEVICE_CONTROL: 'device:control',
   FILE_UPLOAD: 'file:upload',
   FILE_DELETE: 'file:delete',
   SYSTEM_USER_MANAGE: 'system:user:manage',

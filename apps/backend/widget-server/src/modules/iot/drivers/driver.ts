@@ -38,6 +38,31 @@ export interface DriverContext {
   onError(source: string, error: Error): void;
 }
 
+/** 协议驱动写指令结果（回执） */
+export interface DriverWriteResult {
+  /** 协议层回执码（如 OPC-UA Good、Modbus FC06/FC16、MQTT PUBACK） */
+  receiptCode: string;
+  /** 可读回执说明 */
+  receiptMessage: string;
+  /** 写后回读确认值（支持回读的协议返回实际值） */
+  actualValue?: number | boolean | null;
+}
+
+/** 写控制失败分类 */
+export type DriverWriteErrorKind = 'NOT_ALLOWED' | 'TIMEOUT' | 'FAILED';
+
+/** 协议驱动写控制异常（携带结构化失败分类与协议回执码） */
+export class DriverWriteError extends Error {
+  constructor(
+    message: string,
+    readonly kind: DriverWriteErrorKind,
+    readonly receiptCode?: string,
+  ) {
+    super(message);
+    this.name = 'DriverWriteError';
+  }
+}
+
 /** 协议驱动契约 */
 export interface ProtocolDriver {
   readonly protocol: string;
@@ -45,6 +70,13 @@ export interface ProtocolDriver {
   start(subscriptions: DeviceSubscription[]): Promise<void>;
   /** 释放连接与全部监听 */
   stop(): Promise<void>;
+  /** 可选：受控属性下发（仅开放写控制的点位与协议支持） */
+  writeProperty?(
+    device: DeviceSubscription,
+    propertyCode: string,
+    value: number | boolean,
+    timeoutMs?: number,
+  ): Promise<DriverWriteResult>;
 }
 
 /**

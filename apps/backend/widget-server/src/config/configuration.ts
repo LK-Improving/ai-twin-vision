@@ -46,6 +46,14 @@ export interface AppConfig {
       reconnectMinMs: number;
       reconnectMaxMs: number;
     };
+    opcuaIngest: {
+      enabled: boolean;
+      defaultEndpointUrl: string;
+      defaultSamplingIntervalMs: number;
+      defaultTimeoutMs: number;
+      reconnectMinMs: number;
+      reconnectMaxMs: number;
+    };
     /** 大屏公开访问票据有效期（秒），用于 /screen/:token 的 WS 握手 */
     screenTicketTtlSec: number;
   };
@@ -245,6 +253,15 @@ export default (): AppConfig => {
         defaultTimeoutMs: toNumber(process.env.MODBUS_TIMEOUT_MS, 3_000),
         reconnectMinMs: toNumber(process.env.MODBUS_RECONNECT_MIN_MS, 1_000),
         reconnectMaxMs: toNumber(process.env.MODBUS_RECONNECT_MAX_MS, 15_000),
+      },
+      opcuaIngest: {
+        enabled: toBoolean(process.env.OPCUA_INGEST_ENABLED, true),
+        defaultEndpointUrl:
+          process.env.OPCUA_DEFAULT_ENDPOINT_URL ?? 'opc.tcp://127.0.0.1:4840/UA/DigitalTwinSim',
+        defaultSamplingIntervalMs: toNumber(process.env.OPCUA_SAMPLING_INTERVAL_MS, 1_000),
+        defaultTimeoutMs: toNumber(process.env.OPCUA_TIMEOUT_MS, 5_000),
+        reconnectMinMs: toNumber(process.env.OPCUA_RECONNECT_MIN_MS, 1_000),
+        reconnectMaxMs: toNumber(process.env.OPCUA_RECONNECT_MAX_MS, 15_000),
       },
       screenTicketTtlSec: toNumber(process.env.SCREEN_TICKET_TTL_SEC, 7_200),
     },

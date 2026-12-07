@@ -9,10 +9,13 @@ import {
   Post,
   Put,
   Query,
+  Req,
 } from '@nestjs/common';
+import type { Request } from 'express';
 import { ApiBearerAuth, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
 import { Permissions } from '@dt/shared-types';
 import type {
+  DeviceCommandItem,
   DeviceItem,
   PageResult,
   TelemetryHistoryPoint,
@@ -20,10 +23,13 @@ import type {
 } from '@dt/shared-types';
 import { DeviceService } from './device.service';
 import { DeviceIngestService } from './ingest.service';
+import { DeviceCommandService } from './device-command.service';
 import {
   CreateDeviceDto,
+  DeviceCommandQueryDto,
   DeviceQueryDto,
   PushTelemetryDto,
+  SendDeviceCommandDto,
   TelemetryHistoryQueryDto,
   TelemetryQueryDto,
 } from './dto/device.dto';
@@ -40,6 +46,7 @@ export class DeviceController {
   constructor(
     private readonly deviceService: DeviceService,
     private readonly ingestService: DeviceIngestService,
+    private readonly commandService: DeviceCommandService,
   ) {}
 
   @Get()
@@ -128,8 +135,8 @@ export class DeviceController {
   }
 
   private isManagedIngestProtocol(protocol: string): boolean {
-    const upper = protocol.toUpperCase();
-    return upper === 'MQTT' || upper === 'MODBUS';
+    const upper = protocol.trim().toUpperCase();
+    return upper === 'MQTT' || upper === 'MODBUS' || upper === 'OPC-UA' || upper === 'OPC_UA';
   }
 
   @Get(':id/properties')
@@ -191,5 +198,43 @@ export class DeviceController {
     @Body('online') online: boolean,
   ): Promise<null> {
     return this.deviceService.heartbeat(user.tenantId, code, online !== false).then(() => null);
+  }
+
+  @Post(':id/commands')
+  @HttpCode(200)
+  @ApiOperation({ summary: '下发受控设备写控制指令（权限/审计/回执）' })
+  @ApiParam({ name: 'id', description: '设备 ID' })
+  @RequirePermissions(Permissions.DEVICE_CONTROL)
+  @ResponseMessage('指令已下发')
+  @OperationLog({ module: '设备控制', action: '下发写指令' })
+  sendCommand(
+    @CurrentUser() user: RequestUser,
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() dto: SendDeviceCommandDto,
+    @Req() request: Request,
+  ): Promise<DeviceCommandItem> {
+    const forwarded = request.headers['x-forwarded-for'];
+    const rawIp = Array.isArray(forwarded)
+      ? forwarded[0]
+      : (forwarded ?? request.socket?.remoteAddress ?? '');
+    const clientIp = rawIp.split(',')[0].trim() || null;
+
+    return this.commandService.sendCommand(user.tenantId, id, dto, {
+      userId: user.userId,
+      username: user.username,
+      clientIp,
+    });
+  }
+
+  @Get(':id/commands')
+  @ApiOperation({ summary: '查询受控设备写指令审计与回执流水' })
+  @ApiParam({ name: 'id', description: '设备 ID' })
+  @RequirePermissions(Permissions.DEVICE_VIEW)
+  listCommands(
+    @CurrentUser() user: RequestUser,
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Query() query: DeviceCommandQueryDto,
+  ): Promise<PageResult<DeviceCommandItem>> {
+    return this.commandService.listCommands(user.tenantId, id, query);
   }
 }

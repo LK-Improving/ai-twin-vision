@@ -2799,6 +2799,134 @@
         ]
       }
     },
+    "/api/v1/devices/{id}/commands": {
+      "post": {
+        "operationId": "DeviceController_sendCommand",
+        "summary": "下发受控设备写控制指令（权限/审计/回执）",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "设备 ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendDeviceCommandDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "IoT 设备"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "DeviceController_listCommands",
+        "summary": "查询受控设备写指令审计与回执流水",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "设备 ID",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "description": "页码，从 1 开始",
+            "schema": {
+              "minimum": 1,
+              "default": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "description": "每页条数",
+            "schema": {
+              "minimum": 1,
+              "maximum": 200,
+              "default": 20,
+              "type": "number"
+            }
+          },
+          {
+            "name": "sort",
+            "required": false,
+            "in": "query",
+            "description": "排序字段，前缀 - 表示降序，如 -createdAt",
+            "schema": {
+              "maxLength": 50,
+              "type": "string"
+            }
+          },
+          {
+            "name": "keyword",
+            "required": false,
+            "in": "query",
+            "description": "搜索关键词",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          },
+          {
+            "name": "propertyCode",
+            "required": false,
+            "in": "query",
+            "description": "按属性编码筛选",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "IoT 设备"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/alert-rules": {
       "get": {
         "operationId": "AlertController_list",
@@ -4243,6 +4371,42 @@
         },
         "required": [
           "deviceCode",
+          "propertyCode",
+          "value"
+        ]
+      },
+      "SendDeviceCommandDto": {
+        "type": "object",
+        "properties": {
+          "propertyCode": {
+            "type": "string",
+            "maxLength": 100,
+            "description": "目标属性编码（须在设备点位配置中开放 writable）"
+          },
+          "value": {
+            "description": "目标控制值（有限数值或布尔值）",
+            "oneOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 300,
+            "description": "控制原因或工单号（记入审计流水）"
+          },
+          "timeoutMs": {
+            "type": "number",
+            "minimum": 500,
+            "maximum": 30000,
+            "description": "单次写入等待回执超时（毫秒，500~30000）"
+          }
+        },
+        "required": [
           "propertyCode",
           "value"
         ]

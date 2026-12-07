@@ -18,6 +18,7 @@ import {
   type CollabSyncPayload,
   type CollabUpdateClientPayload,
   type CollabUpdateServerPayload,
+  type DeviceCommandReceiptPayload,
   type DeviceStatusPayload,
   type RealtimeSubscribePayload,
   type TelemetryPushPayload,
@@ -27,6 +28,7 @@ import { ensureFreshToken } from '@/services/request';
 
 export type TelemetryHandler = (payload: TelemetryPushPayload) => void;
 export type DeviceStatusHandler = (payload: DeviceStatusPayload) => void;
+export type DeviceCommandReceiptHandler = (payload: DeviceCommandReceiptPayload) => void;
 export type AlertHandler = (payload: AlertTriggeredPayload) => void;
 export type ConnectionHandler = (connected: boolean) => void;
 export type CollabSyncHandler = (payload: CollabSyncPayload) => void;
@@ -42,6 +44,7 @@ class RealtimeClient {
   private collabSceneId: string | null = null;
   private telemetryHandlers = new Set<TelemetryHandler>();
   private statusHandlers = new Set<DeviceStatusHandler>();
+  private commandReceiptHandlers = new Set<DeviceCommandReceiptHandler>();
   private alertHandlers = new Set<AlertHandler>();
   private connectionHandlers = new Set<ConnectionHandler>();
   private collabSyncHandlers = new Set<CollabSyncHandler>();
@@ -121,6 +124,13 @@ class RealtimeClient {
       socket.on(RealtimeServerEvent.DEVICE_STATUS, (payload: DeviceStatusPayload) => {
         this.statusHandlers.forEach((h) => h(payload));
       });
+
+      socket.on(
+        RealtimeServerEvent.DEVICE_COMMAND_RECEIPT,
+        (payload: DeviceCommandReceiptPayload) => {
+          this.commandReceiptHandlers.forEach((h) => h(payload));
+        },
+      );
 
       socket.on(RealtimeServerEvent.ALERT_TRIGGERED, (payload: AlertTriggeredPayload) => {
         this.alertHandlers.forEach((h) => h(payload));
@@ -225,6 +235,12 @@ class RealtimeClient {
   onDeviceStatus(handler: DeviceStatusHandler): () => void {
     this.statusHandlers.add(handler);
     return () => this.statusHandlers.delete(handler);
+  }
+
+  /** 受控设备写指令回执监听；返回取消函数 */
+  onDeviceCommandReceipt(handler: DeviceCommandReceiptHandler): () => void {
+    this.commandReceiptHandlers.add(handler);
+    return () => this.commandReceiptHandlers.delete(handler);
   }
 
   /** 告警触发/恢复监听；返回取消函数 */
@@ -346,6 +362,7 @@ class RealtimeClient {
     this.collabSceneId = null;
     this.telemetryHandlers.clear();
     this.statusHandlers.clear();
+    this.commandReceiptHandlers.clear();
     this.alertHandlers.clear();
     this.connectionHandlers.clear();
     this.collabSyncHandlers.clear();
