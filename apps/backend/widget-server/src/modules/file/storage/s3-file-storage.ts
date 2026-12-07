@@ -56,6 +56,14 @@ function isNotFoundError(err: unknown): boolean {
   return false;
 }
 
+function isBucketAlreadyExistsError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: string; statusCode?: number };
+  return (
+    e.code === 'BucketAlreadyOwnedByYou' || e.code === 'BucketAlreadyExists' || e.statusCode === 409
+  );
+}
+
 /**
  * MinIO / S3 兼容对象存储适配器（STORAGE_DRIVER=s3 | minio）。
  */
@@ -81,12 +89,20 @@ export class S3FileStorage implements FileStorageAdapter {
       }) as unknown as S3ClientLike);
   }
 
-  /** 启动期校验并自动建桶；若对象存储不可达则直接抛错 fail-fast，绝不静默降级 */
+  /** 启动期校验并自动建桶（容忍多副本并发首次建桶的 409 竞态）；对象存储不可达时直接 fail-fast */
   async init(): Promise<void> {
     const exists = await this.client.bucketExists(this.bucket);
     if (!exists) {
-      await this.client.makeBucket(this.bucket, this.region);
-      this.logger.log(`已自动创建对象存储 Bucket：${this.bucket} (${this.region})`);
+      try {
+        await this.client.makeBucket(this.bucket, this.region);
+        this.logger.log(`已自动创建对象存储 Bucket：${this.bucket} (${this.region})`);
+      } catch (err) {
+        if (isBucketAlreadyExistsError(err)) {
+          this.logger.log(`对象存储 Bucket 已由并发节点创建：${this.bucket}`);
+          return;
+        }
+        throw err;
+      }
     } else {
       this.logger.log(`已连接对象存储 Bucket：${this.bucket}`);
     }
@@ -124,9 +140,10 @@ export class S3FileStorage implements FileStorageAdapter {
   async getObjectStream(
     key: string,
     range?: StoredObjectRange,
+    preloadedMeta?: StoredObjectMeta,
   ): Promise<StoredObjectStream | null> {
     const safeKey = normalizeSafeStorageKey(key);
-    const meta = await this.statObject(safeKey);
+    const meta = preloadedMeta ?? (await this.statObject(safeKey));
     if (!meta) return null;
     try {
       const stream = range

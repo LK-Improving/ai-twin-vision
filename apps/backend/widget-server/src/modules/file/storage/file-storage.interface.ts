@@ -42,7 +42,11 @@ export interface FileStorageAdapter {
     size?: number,
   ): Promise<void>;
   statObject(key: string): Promise<StoredObjectMeta | null>;
-  getObjectStream(key: string, range?: StoredObjectRange): Promise<StoredObjectStream | null>;
+  getObjectStream(
+    key: string,
+    range?: StoredObjectRange,
+    preloadedMeta?: StoredObjectMeta,
+  ): Promise<StoredObjectStream | null>;
   deleteObject(key: string): Promise<void>;
   ping(): Promise<StorageHealthResult>;
 }

@@ -1,12 +1,9 @@
-import { Controller, Get } from '@nestjs/common';
-import {
-  HealthCheck,
-  HealthCheckService,
-  TypeOrmHealthIndicator,
-} from '@nestjs/terminus';
+import { Controller, Get, Optional } from '@nestjs/common';
+import { HealthCheck, HealthCheckService, TypeOrmHealthIndicator } from '@nestjs/terminus';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Public } from '../../common/decorators/public.decorator';
 import { RedisService } from '../../redis/redis.service';
+import { FileStorageService } from '../file/storage/file-storage.service';
 
 /**
  * 健康检查（详细设计 3.6：可观测性）。
@@ -19,14 +16,15 @@ export class HealthController {
     private readonly health: HealthCheckService,
     private readonly db: TypeOrmHealthIndicator,
     private readonly redis: RedisService,
+    @Optional() private readonly storage?: FileStorageService,
   ) {}
 
   @Get()
   @Public()
   @HealthCheck()
-  @ApiOperation({ summary: '健康检查（数据库 + Redis）' })
+  @ApiOperation({ summary: '健康检查（数据库 + Redis + 文件存储）' })
   check() {
-    return this.health.check([
+    const checks = [
       () => this.db.pingCheck('database', { timeout: 3000 }),
       async () => {
         const res = await this.redis.ping();
@@ -38,6 +36,21 @@ export class HealthController {
           },
         };
       },
-    ]);
+    ];
+    if (this.storage) {
+      const storage = this.storage;
+      checks.push(async () => {
+        const res = await storage.ping();
+        return {
+          storage: {
+            status: res.ok ? ('up' as const) : ('down' as const),
+            driver: res.driver,
+            latency: res.latencyMs,
+            message: res.message,
+          },
+        };
+      });
+    }
+    return this.health.check(checks);
   }
 }

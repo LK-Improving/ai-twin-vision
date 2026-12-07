@@ -94,7 +94,22 @@ const toBoolean = (value: string | undefined, fallback = false): boolean => {
   return value === 'true' || value === '1';
 };
 
-const DEV_SECRET_MARKERS = ['dev_access_secret', 'dev_refresh_secret', 'please_change_in_prod'];
+const DEV_SECRET_MARKERS = [
+  'dev_access_secret',
+  'dev_refresh_secret',
+  'please_change_in_prod',
+  'change_me',
+];
+
+function normalizeMinioEndPoint(raw: string): string {
+  const trimmed = raw.trim();
+  if (/^https?:\/\//i.test(trimmed) || trimmed.includes('/')) {
+    throw new Error(
+      `MINIO_ENDPOINT="${raw}" 格式错误：请仅填写主机名或 IP（不要包含 http://、https:// 或路径，端口请使用 MINIO_PORT，HTTPS 请设置 MINIO_USE_SSL=true）。`,
+    );
+  }
+  return trimmed;
+}
 
 function assertStorageDriver(raw: string | undefined): 'local' | 's3' {
   const driver = (raw ?? 'local').trim().toLowerCase();
@@ -112,10 +127,10 @@ function assertProductionSafety(
     accessSecret: string;
     refreshSecret: string;
     storageDriver: 'local' | 's3';
-    minioEndPoint: string;
-    minioBucket: string;
-    minioAccessKey: string;
-    minioSecretKey: string;
+    rawMinioEndPoint: string;
+    rawMinioBucket: string;
+    rawMinioAccessKey: string;
+    rawMinioSecretKey: string;
   },
 ): void {
   if (env !== 'production') return;
@@ -124,25 +139,29 @@ function assertProductionSafety(
       '生产环境严禁开启 DB_SYNCHRONIZE=true，请改用版本化迁移（DB_MIGRATIONS_RUN=true 或 pnpm db:migrate）。',
     );
   }
-  const isWeak = (s: string) =>
-    !s || s.length < 16 || DEV_SECRET_MARKERS.some((marker) => s.includes(marker));
-  if (isWeak(cfg.accessSecret) || isWeak(cfg.refreshSecret)) {
+  const hasWeakMarker = (s: string) => {
+    const lower = s.trim().toLowerCase();
+    return DEV_SECRET_MARKERS.some((marker) => lower.includes(marker));
+  };
+  const isWeakJwt = (s: string) => !s || s.length < 16 || hasWeakMarker(s);
+  if (isWeakJwt(cfg.accessSecret) || isWeakJwt(cfg.refreshSecret)) {
     throw new Error(
       '生产环境必须配置高强度 JWT_ACCESS_SECRET 与 JWT_REFRESH_SECRET（至少 16 位且不可使用开发默认占位符）。',
     );
   }
   if (cfg.storageDriver === 's3') {
-    if (!cfg.minioEndPoint.trim() || !cfg.minioBucket.trim()) {
-      throw new Error('生产环境启用 STORAGE_DRIVER=s3 时必须配置 MINIO_ENDPOINT 与 MINIO_BUCKET。');
-    }
-    if (
-      !cfg.minioAccessKey.trim() ||
-      !cfg.minioSecretKey.trim() ||
-      cfg.minioAccessKey === 'minioadmin' ||
-      cfg.minioSecretKey === 'minioadmin'
-    ) {
+    if (!cfg.rawMinioEndPoint || !cfg.rawMinioBucket) {
       throw new Error(
-        '生产环境启用 STORAGE_DRIVER=s3 时必须配置非默认 MINIO_ACCESS_KEY 与 MINIO_SECRET_KEY。',
+        '生产环境启用 STORAGE_DRIVER=s3 时必须显式配置非空的 MINIO_ENDPOINT 与 MINIO_BUCKET。',
+      );
+    }
+    const isWeakS3Cred = (s: string) => {
+      const lower = s.trim().toLowerCase();
+      return !lower || lower === 'minioadmin' || hasWeakMarker(lower);
+    };
+    if (isWeakS3Cred(cfg.rawMinioAccessKey) || isWeakS3Cred(cfg.rawMinioSecretKey)) {
+      throw new Error(
+        '生产环境启用 STORAGE_DRIVER=s3 时必须配置非默认、非占位符的 MINIO_ACCESS_KEY 与 MINIO_SECRET_KEY。',
       );
     }
   }
@@ -158,20 +177,25 @@ export default (): AppConfig => {
   const accessSecret = process.env.JWT_ACCESS_SECRET ?? 'dev_access_secret';
   const refreshSecret = process.env.JWT_REFRESH_SECRET ?? 'dev_refresh_secret';
   const storageDriver = assertStorageDriver(process.env.STORAGE_DRIVER);
-  const minioEndPoint = process.env.MINIO_ENDPOINT ?? 'localhost';
-  const minioBucket = process.env.MINIO_BUCKET ?? 'digital-twin';
-  const minioAccessKey = process.env.MINIO_ACCESS_KEY ?? 'minioadmin';
-  const minioSecretKey = process.env.MINIO_SECRET_KEY ?? 'minioadmin';
+  const rawMinioEndPoint = (process.env.MINIO_ENDPOINT ?? '').trim();
+  const rawMinioBucket = (process.env.MINIO_BUCKET ?? '').trim();
+  const rawMinioAccessKey = (process.env.MINIO_ACCESS_KEY ?? '').trim();
+  const rawMinioSecretKey = (process.env.MINIO_SECRET_KEY ?? '').trim();
+  const minioEndPoint = normalizeMinioEndPoint(rawMinioEndPoint || 'localhost');
+  const minioBucket = rawMinioBucket || 'digital-twin';
+  const minioAccessKey = rawMinioAccessKey || 'minioadmin';
+  const minioSecretKey = rawMinioSecretKey || 'minioadmin';
+  const minioRegion = (process.env.MINIO_REGION ?? 'us-east-1').trim() || 'us-east-1';
 
   assertProductionSafety(env, {
     synchronize,
     accessSecret,
     refreshSecret,
     storageDriver,
-    minioEndPoint,
-    minioBucket,
-    minioAccessKey,
-    minioSecretKey,
+    rawMinioEndPoint,
+    rawMinioBucket,
+    rawMinioAccessKey,
+    rawMinioSecretKey,
   });
 
   return {
@@ -249,7 +273,7 @@ export default (): AppConfig => {
         accessKey: minioAccessKey,
         secretKey: minioSecretKey,
         bucket: minioBucket,
-        region: process.env.MINIO_REGION ?? 'us-east-1',
+        region: minioRegion,
       },
     },
   };

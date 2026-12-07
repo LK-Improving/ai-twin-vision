@@ -44,11 +44,27 @@ describe('configuration 存储模式与生产安全校验', () => {
     },
   );
 
-  it('生产模式启用 STORAGE_DRIVER=s3 时禁止使用默认 minioadmin 凭据', () => {
+  it('生产模式启用 STORAGE_DRIVER=s3 时校验显式配置、禁止占位符与协议前缀', () => {
     process.env.NODE_ENV = 'production';
     process.env.STORAGE_DRIVER = 's3';
     process.env.JWT_ACCESS_SECRET = 'prod_strong_access_secret_0123456789';
     process.env.JWT_REFRESH_SECRET = 'prod_strong_refresh_secret_0123456789';
+    delete process.env.MINIO_ENDPOINT;
+    delete process.env.MINIO_BUCKET;
+    process.env.MINIO_ACCESS_KEY = 'prod_s3_access_key';
+    process.env.MINIO_SECRET_KEY = 'prod_s3_secret_key_strong';
+    // 未显式配置 MINIO_ENDPOINT / MINIO_BUCKET 时不可用默认值蒙混过关
+    expect(() => configuration()).toThrow(/MINIO_ENDPOINT/);
+
+    process.env.MINIO_ENDPOINT = 'http://minio:9000';
+    process.env.MINIO_BUCKET = 'prod-bucket';
+    expect(() => configuration()).toThrow(/格式错误/);
+
+    process.env.MINIO_ENDPOINT = 'minio.internal';
+    process.env.MINIO_ACCESS_KEY = 'CHANGE_ME_S3_ACCESS_KEY';
+    process.env.MINIO_SECRET_KEY = 'CHANGE_ME_S3_SECRET_KEY';
+    expect(() => configuration()).toThrow(/MINIO_ACCESS_KEY/);
+
     process.env.MINIO_ACCESS_KEY = 'minioadmin';
     process.env.MINIO_SECRET_KEY = 'minioadmin';
     expect(() => configuration()).toThrow(/MINIO_ACCESS_KEY/);
@@ -57,6 +73,8 @@ describe('configuration 存储模式与生产安全校验', () => {
     process.env.MINIO_SECRET_KEY = 'prod_s3_secret_key_strong';
     const cfg = configuration();
     expect(cfg.storage.driver).toBe('s3');
+    expect(cfg.storage.minio.endPoint).toBe('minio.internal');
+    expect(cfg.storage.minio.bucket).toBe('prod-bucket');
   });
 
   it('生产模式禁止 DB_SYNCHRONIZE=true', () => {

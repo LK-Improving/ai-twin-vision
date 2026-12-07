@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
@@ -53,11 +54,19 @@ export class LocalFileStorage implements FileStorageAdapter {
   ): Promise<void> {
     const abs = this.resolveSafe(key);
     await fsp.mkdir(path.dirname(abs), { recursive: true });
-    if (Buffer.isBuffer(body)) {
-      await fsp.writeFile(abs, body);
-      return;
+    // 原子写入：先落同目录临时文件再 rename，避免写入中途失败残留半成品文件
+    const tmp = `${abs}.${crypto.randomUUID()}.tmp`;
+    try {
+      if (Buffer.isBuffer(body)) {
+        await fsp.writeFile(tmp, body);
+      } else {
+        await pipeline(body, fs.createWriteStream(tmp));
+      }
+      await fsp.rename(tmp, abs);
+    } catch (err) {
+      await fsp.rm(tmp, { force: true }).catch(() => {});
+      throw err;
     }
-    await pipeline(body, fs.createWriteStream(abs));
   }
 
   async statObject(key: string): Promise<StoredObjectMeta | null> {
@@ -78,8 +87,9 @@ export class LocalFileStorage implements FileStorageAdapter {
   async getObjectStream(
     key: string,
     range?: StoredObjectRange,
+    preloadedMeta?: StoredObjectMeta,
   ): Promise<StoredObjectStream | null> {
-    const meta = await this.statObject(key);
+    const meta = preloadedMeta ?? (await this.statObject(key));
     if (!meta) return null;
     const abs = this.resolveSafe(key);
     const stream = range

@@ -11,6 +11,7 @@ import { createSwaggerBuilder } from './config/swagger';
 import { FileStorageService } from './modules/file/storage/file-storage.service';
 import {
   STATIC_ASSET_MIME,
+  createCompressionFilter,
   createStaticStorageMiddleware,
 } from './modules/file/storage/static-proxy';
 
@@ -40,11 +41,19 @@ async function bootstrap(): Promise<void> {
   const staticPrefix = process.env.UPLOAD_URL_PREFIX ?? '/static';
 
   app.use(helmet({ crossOriginResourcePolicy: false }));
-  app.use(compression());
+  // 跨域配置置于 /static 之前，确保跨域直连静态模型/贴图与 Range 预检均正确携带 CORS 头
+  app.enableCors({
+    origin: corsOrigins.length > 0 ? corsOrigins : true,
+    credentials: true,
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Device-Id', 'X-Request-Id', 'Range'],
+    exposedHeaders: ['Content-Range', 'Accept-Ranges', 'Content-Length', 'ETag'],
+  });
+  app.use(compression({ filter: createCompressionFilter(staticPrefix) }));
 
   // 上传的模型/贴图通过 /static 暴露，供预览页与发布大屏直接加载：
   // - local 模式走 Express 静态目录直出；
-  // - s3 模式走统一流式代理（支持 Range/HEAD，并自动兜底回读本地历史文件）。
+  // - s3 模式走统一流式代理（支持 Range/HEAD/304，并自动兜底回读本地历史文件）。
   if (storageDriver === 's3') {
     const fileStorage = app.get(FileStorageService);
     app.use(staticPrefix, createStaticStorageMiddleware(fileStorage));
@@ -61,13 +70,6 @@ async function bootstrap(): Promise<void> {
       },
     });
   }
-
-  app.enableCors({
-    origin: corsOrigins.length > 0 ? corsOrigins : true,
-    credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Device-Id', 'X-Request-Id'],
-  });
 
   // URI 版本控制：/api/v1/xxx
   app.setGlobalPrefix(apiPrefix);

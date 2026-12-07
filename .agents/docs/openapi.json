@@ -2942,7 +2942,7 @@
     "/api/v1/health": {
       "get": {
         "operationId": "HealthController_check",
-        "summary": "健康检查（数据库 + Redis）",
+        "summary": "健康检查（数据库 + Redis + 文件存储）",
         "parameters": [],
         "responses": {
           "200": {

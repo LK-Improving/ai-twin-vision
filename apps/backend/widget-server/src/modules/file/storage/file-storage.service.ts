@@ -88,21 +88,39 @@ export class FileStorageService implements OnModuleInit {
     return this.adapter.putObject(key, body, contentType, size);
   }
 
-  async statObject(key: string): Promise<StoredObjectMeta | null> {
+  /** 定位对象元信息并记录命中来源（primary 或 local fallback），避免后续拉流二次 HEAD */
+  async resolveObject(
+    key: string,
+  ): Promise<{ meta: StoredObjectMeta; source: 'primary' | 'fallback' } | null> {
     const primary = await this.adapter.statObject(key);
-    if (primary) return primary;
-    if (this.localFallback) return this.localFallback.statObject(key);
+    if (primary) return { meta: primary, source: 'primary' };
+    if (this.localFallback) {
+      const fallback = await this.localFallback.statObject(key);
+      if (fallback) return { meta: fallback, source: 'fallback' };
+    }
     return null;
+  }
+
+  async statObject(key: string): Promise<StoredObjectMeta | null> {
+    const resolved = await this.resolveObject(key);
+    return resolved?.meta ?? null;
   }
 
   async getObjectStream(
     key: string,
     range?: StoredObjectRange,
+    preloaded?: { meta: StoredObjectMeta; source: 'primary' | 'fallback' },
   ): Promise<StoredObjectStream | null> {
-    const primary = await this.adapter.getObjectStream(key, range);
-    if (primary) return primary;
-    if (this.localFallback) return this.localFallback.getObjectStream(key, range);
-    return null;
+    if (preloaded) {
+      const target =
+        preloaded.source === 'fallback' && this.localFallback ? this.localFallback : this.adapter;
+      return target.getObjectStream(key, range, preloaded.meta);
+    }
+    const resolved = await this.resolveObject(key);
+    if (!resolved) return null;
+    const target =
+      resolved.source === 'fallback' && this.localFallback ? this.localFallback : this.adapter;
+    return target.getObjectStream(key, range, resolved.meta);
   }
 
   deleteObject(key: string): Promise<void> {

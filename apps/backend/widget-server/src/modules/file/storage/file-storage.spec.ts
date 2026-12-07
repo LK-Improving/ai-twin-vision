@@ -1,16 +1,22 @@
 import 'reflect-metadata';
+import compression from 'compression';
 import express from 'express';
 import request from 'supertest';
 import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
+import { BizCode } from '@dt/shared-types';
 import { FileService } from '../file.service';
 import { normalizeSafeStorageKey } from './file-storage.interface';
 import { LocalFileStorage } from './local-file-storage';
 import { S3FileStorage, type S3ClientLike } from './s3-file-storage';
 import { FileStorageService } from './file-storage.service';
-import { createStaticStorageMiddleware, parseByteRange } from './static-proxy';
+import {
+  createCompressionFilter,
+  createStaticStorageMiddleware,
+  parseByteRange,
+} from './static-proxy';
 
 async function streamToBuffer(stream: NodeJS.ReadableStream): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -336,5 +342,249 @@ describe('FileStorageAdapter（LOCAL & S3/MinIO）与静态代理', () => {
 
     expect(parseByteRange('bytes=-4', 10)).toEqual({ start: 6, end: 9 });
     expect(parseByteRange('bytes=invalid', 10)).toBe('invalid');
+  });
+
+  it('回归：叠加 compression() 时 206 Range 不被二次压缩、416/404 无强缓存、支持 304 与单次 statObject', async () => {
+    const { client } = createMemoryS3Client();
+    const s3 = new S3FileStorage(
+      {
+        endPoint: 'localhost',
+        port: 9000,
+        useSSL: false,
+        accessKey: 'ak',
+        secretKey: 'sk',
+        bucket: 'dt-test',
+      },
+      client,
+    );
+    await s3.init();
+    const bigPayload = Buffer.alloc(4096, 0x41);
+    await s3.putObject('2026/12/06/large.glb', bigPayload, 'model/gltf-binary');
+    await s3.putObject('2026/12/06/empty.glb', Buffer.alloc(0), 'model/gltf-binary');
+
+    const config = {
+      get: jest.fn((key: string, fallback?: unknown) =>
+        key === 'storage.localDir' ? tmpDir : fallback,
+      ),
+    };
+    const storage = new FileStorageService(config as never, s3);
+
+    const app = express();
+    app.use(compression({ filter: createCompressionFilter('/static') }));
+    app.use('/static', createStaticStorageMiddleware(storage));
+
+    const parseBinary = (res: request.Response, cb: (err: Error | null, body: Buffer) => void) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer | string) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+      res.on('end', () => cb(null, Buffer.concat(chunks)));
+      res.on('error', (err: Error) => cb(err, Buffer.alloc(0)));
+    };
+
+    // 1. 单次 GET 仅触发 1 次 statObject（无双重 HEAD）
+    (client.statObject as jest.Mock).mockClear();
+    const full = await request(app)
+      .get('/static/2026/12/06/large.glb')
+      .set('Accept-Encoding', 'gzip, br')
+      .buffer(true)
+      .parse(parseBinary);
+    expect(full.status).toBe(200);
+    expect(full.headers['content-encoding']).toBeUndefined();
+    expect(full.headers['content-length']).toBe('4096');
+    expect(client.statObject).toHaveBeenCalledTimes(1);
+
+    // 2. If-None-Match 命中 ETag 返回 304 且不调用 getObject
+    (client.getObject as jest.Mock).mockClear();
+    const notMod = await request(app)
+      .get('/static/2026/12/06/large.glb')
+      .set('If-None-Match', full.headers.etag);
+    expect(notMod.status).toBe(304);
+    expect(client.getObject).not.toHaveBeenCalled();
+
+    // 3. 206 Range 请求在 compression() 下保持原始切片字节与精确 Content-Length
+    const partial = await request(app)
+      .get('/static/2026/12/06/large.glb')
+      .set('Accept-Encoding', 'gzip, br')
+      .set('Range', 'bytes=0-2047')
+      .buffer(true)
+      .parse(parseBinary);
+    expect(partial.status).toBe(206);
+    expect(partial.headers['content-encoding']).toBeUndefined();
+    expect(partial.headers['content-range']).toBe('bytes 0-2047/4096');
+    expect(partial.headers['content-length']).toBe('2048');
+    expect(partial.headers['cache-control']).toContain('no-transform');
+    expect((partial.body as Buffer).length).toBe(2048);
+
+    // 4. 416 / 404 错误不携带 immutable 强缓存头
+    const badRange = await request(app)
+      .get('/static/2026/12/06/large.glb')
+      .set('Range', 'bytes=9999-10000');
+    expect(badRange.status).toBe(416);
+    expect(badRange.headers['cache-control']).toBeUndefined();
+
+    // 5. 0 字节文件直接返回空 200
+    const emptyRes = await request(app).get('/static/2026/12/06/empty.glb');
+    expect(emptyRes.status).toBe(200);
+    expect(emptyRes.headers['content-length']).toBe('0');
+  });
+
+  it('回归：S3 流发头后中断必须强断连接而非返回合法 200 截断文件；多副本建桶 409 幂等', async () => {
+    const { client } = createMemoryS3Client();
+    (client.makeBucket as jest.Mock).mockRejectedValueOnce(
+      Object.assign(new Error('BucketAlreadyOwnedByYou'), {
+        code: 'BucketAlreadyOwnedByYou',
+        statusCode: 409,
+      }),
+    );
+    const s3 = new S3FileStorage(
+      {
+        endPoint: 'localhost',
+        port: 9000,
+        useSSL: false,
+        accessKey: 'ak',
+        secretKey: 'sk',
+        bucket: 'dt-test',
+      },
+      client,
+    );
+    // 并发建桶 409 不应导致 init 崩溃
+    await expect(s3.init()).resolves.toBeUndefined();
+
+    // 模拟已发出部分字节后 S3 流中断
+    const brokenStream = new PassThrough();
+    (client.statObject as jest.Mock).mockResolvedValueOnce({
+      size: 5000,
+      etag: 'etag-broken',
+      metaData: { 'content-type': 'application/json; charset=utf-8' },
+    });
+    (client.getObject as jest.Mock).mockImplementationOnce(async () => {
+      setTimeout(() => {
+        brokenStream.write(Buffer.alloc(1500, 0x7b));
+        brokenStream.destroy(new Error('S3 connection reset'));
+      }, 10);
+      return brokenStream;
+    });
+
+    const config = {
+      get: jest.fn((key: string, fallback?: unknown) =>
+        key === 'storage.localDir' ? tmpDir : fallback,
+      ),
+    };
+    const storage = new FileStorageService(config as never, s3);
+    const app = express();
+    app.use(compression({ filter: createCompressionFilter('/static') }));
+    app.use('/static', createStaticStorageMiddleware(storage));
+
+    await expect(
+      request(app).get('/static/2026/12/06/broken.json').set('Accept-Encoding', 'gzip'),
+    ).rejects.toThrow();
+  });
+
+  it('回归：LocalFileStorage 原子写失败不残留半成品；FileService 并发锁、扩展名复验、防伪造覆盖与写库回滚', async () => {
+    // 1. LocalFileStorage 流写入中途失败不残留目标文件
+    const local = new LocalFileStorage(tmpDir);
+    await local.init();
+    const failStream = new Readable({
+      read() {
+        this.push(Buffer.from('partial'));
+        this.destroy(new Error('disk read failure'));
+      },
+    });
+    await expect(local.putObject('2026/12/06/bad.glb', failStream)).rejects.toThrow(
+      'disk read failure',
+    );
+    expect(await local.statObject('2026/12/06/bad.glb')).toBeNull();
+
+    // 2. FileService 写库失败清理 S3 孤儿对象、拒绝非法扩展名偷换与并发 complete、按真实内容哈希隔离路径
+    const { client, objects } = createMemoryS3Client();
+    const s3 = new S3FileStorage(
+      {
+        endPoint: 'localhost',
+        port: 9000,
+        useSSL: false,
+        accessKey: 'ak',
+        secretKey: 'sk',
+        bucket: 'dt-test',
+      },
+      client,
+    );
+    await s3.init();
+    const config = {
+      get: jest.fn((key: string, fallback?: unknown) =>
+        key === 'storage.localDir' ? tmpDir : fallback,
+      ),
+    };
+    const storage = new FileStorageService(config as never, s3);
+
+    let failNextSave = false;
+    const fileRepo = {
+      findOne: jest.fn(async () => null),
+      create: jest.fn((payload: Record<string, unknown>) => payload),
+      save: jest.fn(async (entity: Record<string, unknown>) => {
+        if (failNextSave) {
+          failNextSave = false;
+          throw new Error('db connection lost');
+        }
+        return { id: 'f-1', createdAt: new Date(), ...entity };
+      }),
+    };
+    const service = new FileService(config as never, fileRepo as never, {} as never, storage);
+
+    // 跨租户伪造相同客户端 md5 上传不同内容：物理路径必须按服务端真实内容哈希隔离
+    const fakeMd5 = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const a = await service.upload(
+      'tenant-a',
+      'u1',
+      { originalname: 'a.glb', size: 3, buffer: Buffer.from('AAA'), mimetype: 'model/gltf-binary' },
+      fakeMd5,
+    );
+    const b = await service.upload(
+      'tenant-b',
+      'u2',
+      { originalname: 'b.glb', size: 3, buffer: Buffer.from('BBB'), mimetype: 'model/gltf-binary' },
+      fakeMd5,
+    );
+    expect(a.storagePath).not.toBe(b.storagePath);
+    expect(objects.get(`dt-test/${a.storagePath}`)?.data.toString()).toBe('AAA');
+    expect(objects.get(`dt-test/${b.storagePath}`)?.data.toString()).toBe('BBB');
+
+    // 分片上传：complete 阶段偷换 .html 必须被白名单拦截
+    const initRes = await service.initMultipart('t1', {
+      fileName: 'ok.glb',
+      fileSize: 4,
+      md5: '11111111111111111111111111111111',
+      chunkSize: 4,
+    });
+    await service.uploadChunk(initRes.uploadId, 0, { buffer: Buffer.from('DATA') });
+    await expect(
+      service.completeMultipart('t1', 'u1', {
+        uploadId: initRes.uploadId,
+        fileName: 'evil.html',
+        md5: '11111111111111111111111111111111',
+        totalChunks: 1,
+      }),
+    ).rejects.toMatchObject({ bizCode: BizCode.FILE_TYPE_NOT_ALLOWED });
+
+    // 写库失败回滚孤儿对象且保留分片目录供重试成功
+    failNextSave = true;
+    const objectsBefore = objects.size;
+    await expect(
+      service.completeMultipart('t1', 'u1', {
+        uploadId: initRes.uploadId,
+        fileName: 'ok.glb',
+        md5: '11111111111111111111111111111111',
+        totalChunks: 1,
+      }),
+    ).rejects.toThrow('db connection lost');
+    expect(objects.size).toBe(objectsBefore);
+
+    // 重试合并应成功落库
+    const retried = await service.completeMultipart('t1', 'u1', {
+      uploadId: initRes.uploadId,
+      fileName: 'ok.glb',
+      md5: '11111111111111111111111111111111',
+      totalChunks: 1,
+    });
+    expect(retried.storageType).toBe('S3');
+    expect(objects.get(`dt-test/${retried.storagePath}`)?.data.toString()).toBe('DATA');
   });
 });

@@ -76,6 +76,8 @@ export class FileService {
   private readonly tasks = new Map<string, UploadTaskMeta>();
   /** 分片完成状态：uploadId → Set<index> */
   private readonly uploaded = new Map<string, Set<number>>();
+  /** 正在合并的上传任务锁：防止同一 uploadId 并发 complete 互相覆写临时文件 */
+  private readonly completing = new Set<string>();
 
   constructor(
     private readonly config: ConfigService,
@@ -125,6 +127,93 @@ export class FileService {
       .replace(/^uploads\//, '');
   }
 
+  /** 写库失败时回收无人引用的孤儿对象（不误删被其他有效记录共享的内容寻址文件） */
+  private async cleanupOrphanObject(storagePath: string): Promise<void> {
+    try {
+      const ref = await this.fileRepo.findOne({
+        where: { storagePath, deletedAt: IsNull() },
+      });
+      if (!ref) {
+        await this.storage.deleteObject(storagePath);
+      }
+    } catch (err) {
+      this.logger.warn(
+        `孤儿对象清理失败 [${storagePath}]：${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  /** 将分片安全合并至临时文件并返回真实内容 MD5 与字节数（完整处理写流错误与背压） */
+  private async mergeChunksToTempFile(
+    uploadTaskDir: string,
+    totalChunks: number,
+    mergedTmp: string,
+  ): Promise<{ realMd5: string; mergedSize: number }> {
+    const hash = crypto.createHash('md5');
+    let mergedSize = 0;
+    const write = fs.createWriteStream(mergedTmp);
+    let streamErr: Error | null = null;
+    const onError = (err: Error) => {
+      streamErr = err;
+    };
+    write.on('error', onError);
+
+    try {
+      for (let i = 0; i < totalChunks; i += 1) {
+        if (streamErr) throw streamErr;
+        const buf = await fsp.readFile(path.join(uploadTaskDir, String(i)));
+        hash.update(buf);
+        mergedSize += buf.length;
+        if (!write.write(buf)) {
+          await new Promise<void>((resolve, reject) => {
+            if (streamErr) {
+              reject(streamErr);
+              return;
+            }
+            const onDrain = () => {
+              cleanup();
+              resolve();
+            };
+            const onErr = (err: Error) => {
+              cleanup();
+              reject(err);
+            };
+            const onClose = () => {
+              cleanup();
+              reject(streamErr ?? new Error('合并写入流提前关闭'));
+            };
+            const cleanup = () => {
+              write.off('drain', onDrain);
+              write.off('error', onErr);
+              write.off('close', onClose);
+            };
+            write.once('drain', onDrain);
+            write.once('error', onErr);
+            write.once('close', onClose);
+          });
+        }
+      }
+      await new Promise<void>((resolve, reject) => {
+        if (streamErr) {
+          reject(streamErr);
+          return;
+        }
+        write.once('error', reject);
+        write.end(() => {
+          write.off('error', reject);
+          resolve();
+        });
+      });
+      return { realMd5: hash.digest('hex'), mergedSize };
+    } catch (err) {
+      write.destroy();
+      await fsp.rm(mergedTmp, { force: true }).catch(() => {});
+      throw err;
+    } finally {
+      write.off('error', onError);
+    }
+  }
+
   /** 单文件直传 */
   async upload(
     tenantId: string,
@@ -135,6 +224,8 @@ export class FileService {
     this.assertAllowed(file.originalname, file.size);
     const ext = path.extname(file.originalname).toLowerCase();
     const digest = normalizeDigest(md5, file.buffer);
+    // 物理存储路径始终基于服务端真实内容 MD5（内容寻址），杜绝跨租户伪造 md5 覆写他人对象
+    const contentMd5 = crypto.createHash('md5').update(file.buffer).digest('hex');
 
     // 秒传命中
     const existed = await this.fileRepo.findOne({
@@ -142,23 +233,28 @@ export class FileService {
     });
     if (existed) return this.toFileItem(existed);
 
-    const storagePath = normalizeSafeStorageKey(this.buildStoragePath(digest, ext));
+    const storagePath = normalizeSafeStorageKey(this.buildStoragePath(contentMd5, ext));
     const contentType = resolveStaticContentType(storagePath, file.mimetype);
     await this.storage.putObject(storagePath, file.buffer, contentType, file.size);
 
-    const saved = await this.fileRepo.save(
-      this.fileRepo.create({
-        tenantId,
-        fileName: file.originalname,
-        fileType: file.mimetype || ext.replace('.', ''),
-        fileSize: String(file.size),
-        storagePath,
-        storageType: this.storage.type,
-        md5: digest,
-        creatorId: userId,
-      }),
-    );
-    return this.toFileItem(saved);
+    try {
+      const saved = await this.fileRepo.save(
+        this.fileRepo.create({
+          tenantId,
+          fileName: file.originalname,
+          fileType: (file.mimetype || ext.replace('.', '')).slice(0, 50),
+          fileSize: String(file.size),
+          storagePath,
+          storageType: this.storage.type,
+          md5: digest,
+          creatorId: userId,
+        }),
+      );
+      return this.toFileItem(saved);
+    } catch (err) {
+      await this.cleanupOrphanObject(storagePath);
+      throw err;
+    }
   }
 
   /** 初始化分片上传：命中 md5 则直接秒传 */
@@ -231,6 +327,12 @@ export class FileService {
   ): Promise<FileItem> {
     const task = this.tasks.get(dto.uploadId);
     if (!task) throw new BizException(BizCode.FILE_NOT_FOUND, '上传任务不存在或已过期');
+    if (this.completing.has(dto.uploadId)) {
+      throw new BizException(BizCode.COMMON_PARAM_INVALID, '分片正在合并中，请勿重复提交');
+    }
+
+    // 复验最终文件名扩展名，防止 init 与 complete 偷换扩展名绕过白名单
+    const ext = this.assertAllowed(dto.fileName, task.fileSize);
 
     const done = this.uploaded.get(dto.uploadId) ?? new Set<number>();
     const missing: number[] = [];
@@ -244,66 +346,71 @@ export class FileService {
       );
     }
 
-    const ext = path.extname(dto.fileName).toLowerCase();
-    const provided = (dto.md5 || task.md5 || '').trim();
-    // 路径令牌只允许十六进制指纹，非法值改用随机串，避免污染/穿越存储路径
-    const pathToken = isHexFingerprint(provided)
-      ? provided.toLowerCase()
-      : crypto.randomUUID().replace(/-/g, '');
-    const storagePath = normalizeSafeStorageKey(this.buildStoragePath(pathToken, ext));
+    this.completing.add(dto.uploadId);
     const uploadTaskDir = path.join(this.chunkDir, dto.uploadId);
-    const mergedTmp = path.join(uploadTaskDir, '__merged.tmp');
-
-    // 边合并至临时文件边算真实 md5，避免大文件常驻内存，随后流式写入目标存储驱动（LOCAL / S3）
-    const hash = crypto.createHash('md5');
-    let mergedSize = 0;
-    const write = fs.createWriteStream(mergedTmp);
-    try {
-      for (let i = 0; i < task.totalChunks; i += 1) {
-        const buf = await fsp.readFile(path.join(uploadTaskDir, String(i)));
-        hash.update(buf);
-        mergedSize += buf.length;
-        if (!write.write(buf)) {
-          await new Promise<void>((resolve) => write.once('drain', resolve));
-        }
-      }
-    } finally {
-      await new Promise<void>((resolve, reject) => {
-        write.end((err?: Error | null) => (err ? reject(err) : resolve()));
-      });
-    }
+    const mergedTmp = path.join(uploadTaskDir, `__merged_${crypto.randomUUID()}.tmp`);
 
     try {
-      const contentType = resolveStaticContentType(storagePath);
-      await this.storage.putObject(
-        storagePath,
-        fs.createReadStream(mergedTmp),
-        contentType,
-        mergedSize,
+      const { realMd5, mergedSize } = await this.mergeChunksToTempFile(
+        uploadTaskDir,
+        task.totalChunks,
+        mergedTmp,
       );
+      // 复验真实合并后体积上限
+      this.assertAllowed(dto.fileName, mergedSize);
+
+      // 物理存储路径始终基于真实内容 MD5（内容寻址），杜绝跨租户伪造 md5 覆盖他人对象
+      const storagePath = normalizeSafeStorageKey(this.buildStoragePath(realMd5, ext));
+      const contentType = resolveStaticContentType(storagePath);
+
+      let readStream: fs.ReadStream | null = null;
+      try {
+        if (mergedSize === 0) {
+          // 0 字节文件直接传空 Buffer，规避 minio SDK size===0 不关闭传入 ReadStream 的 fd 泄漏
+          await this.storage.putObject(storagePath, Buffer.alloc(0), contentType, 0);
+        } else {
+          readStream = fs.createReadStream(mergedTmp);
+          await this.storage.putObject(storagePath, readStream, contentType, mergedSize);
+        }
+      } finally {
+        if (readStream && !readStream.destroyed) {
+          await new Promise<void>((resolve) => {
+            readStream!.once('close', resolve);
+            readStream!.destroy();
+          });
+        }
+        await fsp.rm(mergedTmp, { force: true }).catch(() => {});
+      }
+
+      const provided = (dto.md5 || task.md5 || '').trim();
+      let saved: FileEntity;
+      try {
+        saved = await this.fileRepo.save(
+          this.fileRepo.create({
+            tenantId,
+            fileName: dto.fileName,
+            fileType: (ext.replace('.', '') || 'bin').slice(0, 50),
+            fileSize: String(mergedSize),
+            storagePath,
+            storageType: this.storage.type,
+            md5: isHexFingerprint(provided) ? provided.toLowerCase() : realMd5,
+            creatorId: userId,
+          }),
+        );
+      } catch (err) {
+        // 写库失败回滚孤儿对象，保留分片目录供客户端重试
+        await this.cleanupOrphanObject(storagePath);
+        throw err;
+      }
+
+      // 仅写库成功后才清理分片目录与任务态
+      await fsp.rm(uploadTaskDir, { recursive: true, force: true }).catch(() => {});
+      this.tasks.delete(dto.uploadId);
+      this.uploaded.delete(dto.uploadId);
+      return this.toFileItem(saved);
     } finally {
-      // 无论写入成功与否都先删临时合并文件；仅成功后清理整个分片目录
-      await fsp.rm(mergedTmp, { force: true });
+      this.completing.delete(dto.uploadId);
     }
-
-    // 合并并上传完成即清理分片目录与任务态
-    await fsp.rm(uploadTaskDir, { recursive: true, force: true });
-    this.tasks.delete(dto.uploadId);
-    this.uploaded.delete(dto.uploadId);
-
-    const saved = await this.fileRepo.save(
-      this.fileRepo.create({
-        tenantId,
-        fileName: dto.fileName,
-        fileType: task.fileName ? ext.replace('.', '') : 'bin',
-        fileSize: String(mergedSize || task.fileSize),
-        storagePath,
-        storageType: this.storage.type,
-        md5: isHexFingerprint(provided) ? provided.toLowerCase() : hash.digest('hex'),
-        creatorId: userId,
-      }),
-    );
-    return this.toFileItem(saved);
   }
 
   /** 删除文件（软删除，物理文件保留以便审计追溯） */
