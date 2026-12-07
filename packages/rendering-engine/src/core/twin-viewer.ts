@@ -10,7 +10,7 @@ import type {
 import { ComponentType, DEFAULT_LOD_CONFIG } from '@dt/shared-types';
 
 import { EventBus } from './event-bus';
-import { EntityManager } from './entity-manager';
+import { EntityManager, modelLodUrl } from './entity-manager';
 import type { ModelEntityState, TwinEntity, HighlightOptions } from '../types';
 
 import { CesiumEngine } from '../cesium/cesium-engine';
@@ -18,10 +18,11 @@ import type { IonEndpointResolver } from '../cesium/imagery';
 import { createTileset } from '../cesium/tileset';
 import { ThreeEngine } from '../three/three-engine';
 import { ModelLoader } from '../three/model-loader';
-import { LodController } from '../three/lod-controller';
+import { LodController, type LodDetail } from '../three/lod-controller';
 import { EffectFactory } from '../three/effects';
 import { CoordinateTransform, toCesiumCartesian } from '../fusion/coordinate';
 import { buildFlyToViewForPoi, resolvePoiCartographic } from '../ol/poi-projection';
+import type { OverviewView } from '../ol/overview-map';
 import { CameraSync } from '../fusion/camera-sync';
 import { Picker } from '../interaction/picker';
 import { RoamController } from '../interaction/roam';
@@ -130,6 +131,8 @@ export class TwinViewer {
   private rafId = 0;
   private lastTime = 0;
   private lodAccum = 0;
+  /** 粗模加载失败时保留当前模型，避免同一档位每 200ms 重试。 */
+  private readonly failedLodUrls = new WeakMap<THREE.Object3D, string>();
   private cameraAccum = 0;
   /** 绑定到三维模型的 POI 数量（>0 时才在渲染循环里同步位置） */
   private attachedPoiCount = 0;
@@ -247,17 +250,17 @@ export class TwinViewer {
       const dt = Math.min(0.1, (now - this.lastTime) / 1000);
       this.lastTime = now;
 
-      // 相机同步 + Three 渲染
       if (this.threeEngine) {
         this.cameraSync?.sync();
+        // 每帧用同步后的 ENU 相机刷新视锥/距离可见性，消除旋转 pop-in；异步换模保持约 200ms 节流。
+        this.lodAccum += dt;
+        if (this.lodAccum >= 0.2) {
+          this.lodAccum = 0;
+          this.updateLod(true);
+        } else {
+          this.updateLod(false);
+        }
         this.threeEngine.render(dt);
-      }
-
-      // LOD 切换（约每 200ms 一次，避免逐帧抖动）
-      this.lodAccum += dt;
-      if (this.lodAccum >= 0.2) {
-        this.lodAccum = 0;
-        this.updateLod();
       }
 
       // 绑定在三维模型上的 POI：跟随父模型变换（拖拽/旋转/LOD 换模都能跟上）
@@ -343,10 +346,11 @@ export class TwinViewer {
 
   private resolveModelUrl(instance: SceneComponentInstance): string {
     const cfg = instance.componentConfig;
-    const lod = cfg.lodLevels as Record<string, string> | undefined;
-    if (lod && (lod.HIGH || lod.MEDIUM)) return lod.HIGH || lod.MEDIUM || '';
-    const single = cfg.modelUrl ?? cfg.url;
-    return typeof single === 'string' ? single : '';
+    const lod = cfg.lodLevels as Record<string, unknown> | undefined;
+    for (const url of [lod?.HIGH, lod?.MEDIUM, cfg.modelUrl ?? cfg.url, lod?.LOW]) {
+      if (typeof url === 'string' && url.length > 0) return url;
+    }
+    return '';
   }
 
   private bumpModelGen(id: string): number {
@@ -367,6 +371,8 @@ export class TwinViewer {
   ): void {
     entity.modelStatus = status;
     entity.modelError = reason;
+    // 换源加载中的旧根不再参与 LOD，不能沿用上一轮的剔除结果。
+    if (status === 'loading') this.applyEntityVisibility(entity);
     this.bus.emit('entity-state', { id: entity.id, status, url, reason });
   }
 
@@ -381,6 +387,7 @@ export class TwinViewer {
     }
     const url = this.resolveModelUrl(entity.instance);
     const gen = this.bumpModelGen(entity.id);
+    entity.swapping = false;
     entity.pendingUrl = url;
     if (!url) {
       if (!this.isCurrentModel(entity.id, gen)) return;
@@ -922,73 +929,90 @@ export class TwinViewer {
     obj.scale.set(s.x, s.y, s.z);
   }
 
-  private updateLod(): void {
+  private updateLod(allowSwap = true) {
     if (!this.lodController || !this.threeEngine) return;
-    const camPos = this.threeEngine.camera.position;
-    for (const entity of this.entityManager.byEngine('THREE')) {
-      if (!entity.threeObject) continue;
-      // 用户或图层隐藏后，LOD 不能把对象重新打开
-      if (!entity.visible) {
-        entity.threeObject.visible = false;
-        continue;
-      }
-      const lod = entity.instance.componentConfig.lodLevels as Record<string, string> | undefined;
-      if (!lod) continue;
-      // 偏心模型用变换后的包围盒中心，不能用对象原点
-      const { center } = resolveObjectFocus(entity.threeObject);
-      const dist = camPos.distanceTo(center);
-      const detail = this.lodController.resolve(dist);
-      if (detail === 'HIDDEN') {
-        entity.threeObject.visible = false;
-        entity.currentDetail = 'HIDDEN';
-        continue;
-      }
-      entity.threeObject.visible = true;
-      if (entity.currentDetail === detail) continue;
-      const url = lod[detail];
-      if (!url) continue;
-      entity.currentDetail = detail;
-      void this.swapModel(entity, url);
-    }
+    return this.entityManager.updateModelLod(
+      this.threeEngine.camera,
+      this.lodController,
+      allowSwap ? this.requestLodDetail : undefined,
+    );
   }
 
-  private async swapModel(entity: TwinEntity, url: string): Promise<void> {
-    if (entity.swapping || !this.threeEngine || !this.modelLoader) return;
-    if (
-      url === entity.modelUrl &&
-      entity.threeObject &&
-      !entity.threeObject.userData?.placeholder
-    ) {
-      return;
+  private syncModelVisibility(): void {
+    this.cameraSync?.sync();
+    this.updateLod(false);
+  }
+
+  private readonly requestLodDetail = (
+    entity: TwinEntity,
+    detail: Exclude<LodDetail, 'HIDDEN'>,
+  ): void => {
+    const root = entity.threeObject;
+    const url = this.urlForLodDetail(entity, detail);
+    if (!root || entity.swapping || !url || this.failedLodUrls.get(root) === url) return;
+    this.failedLodUrls.delete(root);
+    if (url === entity.modelUrl) {
+      entity.currentDetail = detail;
+    } else {
+      void this.swapModel(entity, root, url);
     }
-    entity.swapping = true;
-    entity.pendingUrl = url;
+  };
+
+  private urlForLodDetail(
+    entity: TwinEntity,
+    detail: Exclude<LodDetail, 'HIDDEN'>,
+  ): string | undefined {
+    return (
+      modelLodUrl(entity, detail) ??
+      (detail === 'HIGH' ? this.resolveModelUrl(entity.instance) : undefined)
+    );
+  }
+
+  private async swapModel(
+    entity: TwinEntity,
+    previous: THREE.Object3D,
+    url: string,
+  ): Promise<void> {
+    const { threeEngine, modelLoader, lodController } = this;
+    if (!threeEngine || !modelLoader || !lodController) return;
     const gen = this.bumpModelGen(entity.id);
+    entity.swapping = true;
+    let releaseUninstalled = false;
     try {
-      const obj = await this.modelLoader.load(url);
-      if (!this.isCurrentModel(entity.id, gen) || !this.entityManager.has(entity.id)) {
-        this.modelLoader.unref(url);
+      const obj = await modelLoader.load(url);
+      releaseUninstalled = true;
+      if (!this.isCurrentModel(entity.id, gen) || this.entityManager.get(entity.id) !== entity)
         return;
-      }
-      this.detachModelObject(entity);
+      const detail = this.entityManager.refreshModelLod(entity, threeEngine.camera, lodController);
+      if (!detail || this.urlForLodDetail(entity, detail) !== url) return;
       const root = this.prepareModelRoot(obj, entity.instance.position);
       root.userData.entityId = entity.id;
       this.applyTransform(root, entity.instance.position);
-      this.threeEngine.scene.add(root);
+      this.detachModelObject(entity);
+      threeEngine.scene.add(root);
       entity.threeObject = root;
       entity.modelUrl = url;
-      entity.modelStatus = 'ready';
-      this.applyEntityVisibility(entity);
-      if (this.highlightedId === entity.id) {
-        this.threeEngine.setOutlineTarget([root]);
+      releaseUninstalled = false;
+      entity.currentDetail = detail;
+      if (Boolean(previous.userData.enuAligned) === Boolean(root.userData.enuAligned)) {
+        this.entityManager.carryModelLodBounds(previous, root);
       }
+      const meta = obj.userData.modelMeta as ModelMetrics | undefined;
+      entity.modelTriangles = meta?.polygonCount ?? 0;
+      entity.modelTextureCount = meta?.textureCount ?? 0;
+      entity.modelAnimations = meta?.animations ?? [];
+      this.entityManager.refreshModelLod(entity, threeEngine.camera, lodController);
+      if (this.highlightedId === entity.id) threeEngine.setOutlineTarget([root]);
     } catch (err) {
       if (!this.isCurrentModel(entity.id, gen)) return;
-      const reason = explainModelError(err);
-      this.bus.emit('entity-error', { id: entity.id, url, reason });
-      this.emitModelState(entity, 'error', url, reason);
+      // 可选换档失败只记警告；实体错误事件会让编辑器将仍可用的模型标为失败。
+      this.failedLodUrls.set(previous, url);
+      console.warn(
+        `[rendering-engine] 实体 ${entity.id} 的 LOD 换档失败（${url}）：${explainModelError(err)}`,
+      );
     } finally {
-      if (this.entityManager.has(entity.id)) entity.swapping = false;
+      if (releaseUninstalled) modelLoader.unref(url);
+      if (this.isCurrentModel(entity.id, gen)) entity.swapping = false;
     }
   }
 
@@ -996,7 +1020,7 @@ export class TwinViewer {
 
   private applyEntityVisibility(entity: TwinEntity): void {
     const visible = entity.visible;
-    if (entity.threeObject) entity.threeObject.visible = visible;
+    this.entityManager.applyThreeVisibility(entity, this.lodController?.enabled ?? false);
     if (entity.cesiumRef && typeof (entity.cesiumRef as Cesium.Entity).show === 'boolean') {
       (entity.cesiumRef as Cesium.Entity).show = visible;
     }
@@ -1038,14 +1062,21 @@ export class TwinViewer {
     };
     const type = merged.componentType ?? '';
     if (type === ComponentType.MODEL_3D && (existing.instance.componentType ?? '') === type) {
+      const previousSource = this.resolveModelUrl(existing.instance);
       existing.instance = merged;
       // 快路径/加载中都要同步实体的独立可见性与图层归属，否则隐藏与图层开关不生效。
       existing.visible = merged.visible ?? true;
       existing.layerId = merged.layerId;
       const nextUrl = this.resolveModelUrl(merged);
+      // 改位置/可见性时保留已选粗模，只有基准源或当前档位 URL 改变才换源。
+      const currentLodUrl =
+        existing.currentDetail && existing.currentDetail !== 'HIDDEN'
+          ? this.urlForLodDetail(existing, existing.currentDetail)
+          : undefined;
       const sameReady =
         !!nextUrl &&
-        nextUrl === existing.modelUrl &&
+        nextUrl === previousSource &&
+        (nextUrl === existing.modelUrl || currentLodUrl === existing.modelUrl) &&
         !!existing.threeObject &&
         !existing.threeObject.userData?.placeholder &&
         existing.modelStatus === 'ready';
@@ -1152,6 +1183,7 @@ export class TwinViewer {
     const center = box.getCenter(new THREE.Vector3());
     const radius = Math.max(box.getBoundingSphere(new THREE.Sphere()).radius, 1);
     this.threeEngine.frameBox(center, radius);
+    this.syncModelVisibility();
     return true;
   }
 
@@ -1223,10 +1255,12 @@ export class TwinViewer {
         ),
         { offset: new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-45), range), duration },
       );
+      if (duration <= 0) this.syncModelVisibility();
       return true;
     }
     if (this.threeEngine) {
       this.threeEngine.frameBox(focus.center, focus.radius);
+      this.syncModelVisibility();
       return true;
     }
     return false;
@@ -1242,7 +1276,7 @@ export class TwinViewer {
     id: string,
     fallback?: Cartographic,
     duration = 1.2,
-    options?: { highlight?: boolean; range?: number },
+    options?: { highlight?: boolean; range?: number; topDown?: boolean },
   ): boolean {
     const viewer = this.cesiumEngine?.viewer;
     if (!viewer) return false;
@@ -1257,7 +1291,12 @@ export class TwinViewer {
           carto.height,
         );
         viewer.camera.flyToBoundingSphere(new Cesium.BoundingSphere(targetPos, 50), {
-          offset: new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-45), range),
+          // 从总览定位时俯视同一经纬度，高处 POI 不会因地表交点偏移而离开小地图。
+          offset: new Cesium.HeadingPitchRange(
+            0,
+            options?.topDown ? -Math.PI / 2 : -Math.PI / 4,
+            range,
+          ),
           duration,
         });
       } else {
@@ -1306,6 +1345,25 @@ export class TwinViewer {
       }
     }
     return out;
+  }
+
+  get hasOverviewCamera(): boolean {
+    return this.ready && !this.destroyed && Boolean(this.cesiumEngine?.viewer);
+  }
+
+  getOverviewView(): OverviewView | null {
+    return this.hasOverviewCamera ? (this.cesiumEngine?.getOverviewView() ?? null) : null;
+  }
+
+  setOverviewView(view: OverviewView): boolean {
+    return (
+      this.hasOverviewCamera &&
+      (this.cesiumEngine?.setOverviewView(view, () => this.roam?.stop()) ?? false)
+    );
+  }
+
+  onOverviewCameraChange(handler: () => void): () => void {
+    return this.on('camera-change', handler);
   }
 
   getCameraView(): CameraView {
@@ -1408,6 +1466,7 @@ export class TwinViewer {
 
   pick(x: number, y: number): PickResult | null {
     if (!this.picker) return null;
+    this.syncModelVisibility();
     return this.picker.pickScreen(x, y);
   }
 
@@ -1447,7 +1506,10 @@ export class TwinViewer {
   // ----------------------------------------------------------------- 截图
 
   async screenshot(): Promise<string> {
-    if (this.threeEngine) this.threeEngine.render(0);
+    if (this.threeEngine) {
+      this.syncModelVisibility();
+      this.threeEngine.render(0);
+    }
     const cesiumCanvas = this.cesiumEngine?.viewer?.scene.canvas as HTMLCanvasElement | undefined;
     const threeCanvas = this.threeEngine?.renderer.domElement;
     const w = this.container.clientWidth || (cesiumCanvas?.width ?? 1);
@@ -1481,6 +1543,7 @@ export class TwinViewer {
     for (const layer of config.layers) {
       this.setLayerVisible(layer.id, layer.visible);
     }
+    this.syncModelVisibility();
   }
 
   // ----------------------------------------------------------------- 杂项

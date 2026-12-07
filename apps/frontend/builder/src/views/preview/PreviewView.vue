@@ -97,7 +97,7 @@ function handleOverviewSelectPoi(poi: OverviewPoiItem): void {
       height: poi.height,
     },
     1.2,
-    { highlight: alerts.value.length === 0 },
+    { highlight: alerts.value.length === 0, topDown: true },
   );
 }
 
@@ -592,6 +592,7 @@ async function retry(): Promise<void> {
       <PoiOverviewPanel
         :components="scene.components ?? []"
         :engine-config="scene.config"
+        :camera="viewer"
         :resolved-positions="resolvedPoiPositions"
         :selected-poi-id="selectedPoiId"
         @select-poi="handleOverviewSelectPoi"

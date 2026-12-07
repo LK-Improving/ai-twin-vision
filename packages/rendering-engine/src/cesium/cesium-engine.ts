@@ -9,6 +9,7 @@ import type {
 import { createImageryLayer } from './imagery';
 import type { AssetErrorCallback, IonEndpointResolver } from './imagery';
 import { createTileset } from './tileset';
+import type { OverviewView } from '../ol/overview-map';
 
 export interface CesiumEngineOptions {
   container: HTMLElement;
@@ -345,6 +346,96 @@ export class CesiumEngine {
       pitch: Cesium.Math.toDegrees(viewer.camera.pitch),
       roll: Cesium.Math.toDegrees(viewer.camera.roll),
     };
+  }
+
+  /** 地表注视点与中心距离定义二维地图的中心和比例尺，不直接使用相机经纬高。 */
+  getOverviewView(): OverviewView | null {
+    const viewer = this.viewer;
+    if (!viewer || viewer.isDestroyed()) return null;
+    const { camera, scene } = viewer;
+    const scale = this.overviewScale(viewer);
+    if (!scale) return null;
+    const point = this.overviewGroundPoint(viewer);
+    const location = point && scene.globe.ellipsoid.cartesianToCartographic(point);
+    if (!point || !location) return null; // 视线朝天时保留二维地图最后一个有效视图
+    return {
+      longitude: Cesium.Math.toDegrees(location.longitude),
+      latitude: Cesium.Math.toDegrees(location.latitude),
+      metersPerPixel: Cesium.Cartesian3.distance(point, camera.positionWC) * scale,
+    };
+  }
+
+  setOverviewView(view: OverviewView, stopRoam: () => void): boolean {
+    const viewer = this.viewer;
+    if (!viewer || viewer.isDestroyed()) return false;
+    const scale = this.overviewScale(viewer);
+    if (!scale) return false;
+    const { camera, scene } = viewer;
+    const { globe } = scene;
+    const target = Cesium.Cartographic.fromDegrees(view.longitude, view.latitude);
+    if (globe.show) target.height = globe.getHeight(target) ?? 0;
+    const range = Cesium.Math.clamp(view.metersPerPixel / scale, 5, 40_000_000);
+    // lookAt 的角度在目标的 ENU 坐标系中定义，不能使用相机所在地的 heading/pitch。
+    const point = this.overviewGroundPoint(viewer);
+    let heading = camera.heading;
+    let pitch = camera.pitch;
+    if (point) {
+      const frame = Cesium.Transforms.eastNorthUpToFixedFrame(point, globe.ellipsoid);
+      const direction = Cesium.Matrix4.multiplyByPointAsVector(
+        Cesium.Matrix4.inverseTransformation(frame, new Cesium.Matrix4()),
+        camera.directionWC,
+        new Cesium.Cartesian3(),
+      );
+      const horizontal = Math.hypot(direction.x, direction.y);
+      if (horizontal > 1e-4) heading = Math.atan2(direction.x, direction.y);
+      pitch = Math.atan2(direction.z, horizontal);
+    }
+    const clampedPitch = Math.min(pitch, -Math.PI / 18);
+    stopRoam();
+    camera.cancelFlight();
+    if (clampedPitch <= -Math.PI / 2 + 1e-4) {
+      // Cesium lookAt 在垂直俯视奇异点附近会把非北向 heading 复位为正北；改用 setView 保留原朝向。
+      camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+      camera.setView({
+        destination: globe.ellipsoid.cartographicToCartesian(
+          new Cesium.Cartographic(target.longitude, target.latitude, target.height + range),
+        ),
+        orientation: { heading, pitch: -Math.PI / 2, roll: 0 },
+      });
+    } else {
+      const offset = new Cesium.HeadingPitchRange(heading, clampedPitch, range);
+      camera.lookAt(globe.ellipsoid.cartographicToCartesian(target), offset);
+      camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+    }
+    scene.requestRender();
+    return true;
+  }
+
+  private overviewGroundPoint(viewer: Cesium.Viewer): Cesium.Cartesian3 | undefined {
+    const { camera, scene } = viewer;
+    const center = new Cesium.Cartesian2(
+      scene.canvas.clientWidth / 2,
+      scene.canvas.clientHeight / 2,
+    );
+    const ray = camera.getPickRay(center);
+    return (
+      (ray && scene.globe.show ? scene.globe.pick(ray, scene) : undefined) ??
+      camera.pickEllipsoid(center, scene.globe.ellipsoid)
+    );
+  }
+
+  private overviewScale(viewer: Cesium.Viewer): number | null {
+    const { scene, camera } = viewer;
+    const { canvas } = scene;
+    if (
+      scene.mode !== Cesium.SceneMode.SCENE3D ||
+      !canvas.clientHeight ||
+      !canvas.clientWidth ||
+      !(camera.frustum instanceof Cesium.PerspectiveFrustum)
+    )
+      return null;
+    const fovy = camera.frustum.fovy;
+    return fovy ? (2 * Math.tan(fovy / 2)) / canvas.clientHeight : null;
   }
 
   /** 飞到指定视角 */

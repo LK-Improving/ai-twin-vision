@@ -9,6 +9,8 @@ import XYZ from 'ol/source/XYZ';
 import VectorSource from 'ol/source/Vector';
 import { Style, Circle as CircleStyle, Fill, Stroke, Text as TextStyle } from 'ol/style';
 import { defaults as defaultControls } from 'ol/control/defaults';
+import { defaults as defaultInteractions } from 'ol/interaction/defaults';
+import Interaction from 'ol/interaction/Interaction';
 import { unByKey } from 'ol/Observable';
 import type { EventsKey } from 'ol/events';
 import { isEmpty as isEmptyExtent } from 'ol/extent';
@@ -30,7 +32,38 @@ export interface OlOverviewMapOptions {
   onSelectPoi?: (poi: OverviewPoiItem) => void;
 }
 
+/** 地表注视点与其比例尺（地面米 / CSS 像素），不是相机位置。 */
+export interface OverviewView {
+  longitude: number;
+  latitude: number;
+  metersPerPixel: number;
+}
+
+export interface OverviewCamera {
+  readonly hasOverviewCamera: boolean;
+  getOverviewView(): OverviewView | null;
+  setOverviewView(view: OverviewView): boolean;
+  onOverviewCameraChange(handler: () => void): () => void;
+}
+
 const DEFAULT_CENTER = { longitude: 116.3974, latitude: 39.9093, zoom: 12 };
+const MERCATOR_MAX_LATITUDE = 85.05112878;
+const METERS_PER_DEGREE = (6378137 * Math.PI) / 180;
+
+function latitudeScale(latitude: number): number {
+  return Math.cos((Math.PI / 180) * latitude);
+}
+
+function sameCameraView(a: OverviewView, b: OverviewView): boolean {
+  const deltaLongitude = ((((a.longitude - b.longitude) % 360) + 540) % 360) - 180;
+  const distance =
+    METERS_PER_DEGREE *
+    Math.hypot(deltaLongitude * latitudeScale(b.latitude), a.latitude - b.latitude);
+  return (
+    distance <= b.metersPerPixel / 4 &&
+    Math.abs(a.metersPerPixel - b.metersPerPixel) <= b.metersPerPixel * 0.001
+  );
+}
 
 /**
  * OpenLayers 二维总览地图适配层（阶段 5 / D-12 首版）。
@@ -39,8 +72,7 @@ const DEFAULT_CENTER = { longitude: 116.3974, latitude: 39.9093, zoom: 12 };
  * - 与三维场景展示同一批 POI（WGS84 → EPSG:3857 投影一致）；
  * - 点击二维 POI 触发 onSelectPoi，由上层定位三维场景；
  * - 管理全部 OpenLayers 图层、要素、事件与 ResizeObserver，destroy() 幂等彻底释放。
- *
- * 暂不包含：二维与三维双向连续相机同步。
+ * - 绑定相机时同步地表中心与比例尺；二维地图保持北向朝上。
  */
 export class OlOverviewMap {
   private readonly container: HTMLElement;
@@ -57,6 +89,11 @@ export class OlOverviewMap {
   private resizeObserver: ResizeObserver | null = null;
   private selectedId: string | null = null;
   private disposed = false;
+  private camera: OverviewCamera | null = null;
+  private unbindCamera: (() => void) | null = null;
+  private lastCameraView: OverviewView | null = null;
+  private viewFrame: number | null = null;
+  private applyingCamera = false;
 
   constructor(options: OlOverviewMapOptions) {
     this.container = options.container;
@@ -118,12 +155,29 @@ export class OlOverviewMap {
       zoom: this.initialCenter.zoom,
       minZoom: 2,
       maxZoom: 19,
+      enableRotation: false,
     });
 
     this.map = new OlMap({
       target: this.container,
       layers,
       view: this.view,
+      // 不使用带延迟定时器的默认滚轮，避免上一手势打断随后发起的 POI 飞行。
+      interactions: defaultInteractions({ mouseWheelZoom: false }).extend([
+        new Interaction({
+          handleEvent: (event) => {
+            if (event.type !== 'wheel') return true;
+            const wheel = event.originalEvent as WheelEvent;
+            if (!wheel.deltaY) return true;
+            wheel.preventDefault();
+            const pixels =
+              wheel.deltaY * (wheel.deltaMode === 1 ? 40 : wheel.deltaMode === 2 ? 300 : 1);
+            this.view.cancelAnimations();
+            this.view.adjustZoom(Math.max(-1, Math.min(1, -pixels / 180)), event.coordinate);
+            return false;
+          },
+        }),
+      ]),
       controls: defaultControls({
         attribution: false,
         rotate: false,
@@ -167,7 +221,76 @@ export class OlOverviewMap {
       this.container.style.cursor = hit ? 'pointer' : '';
     });
 
-    this.eventKeys.push(clickKey, moveKey);
+    const centerKey = this.view.on('change:center', () => this.scheduleCameraUpdate());
+    const resolutionKey = this.view.on('change:resolution', () => this.scheduleCameraUpdate());
+    this.eventKeys.push(clickKey, moveKey, centerKey, resolutionKey);
+  }
+
+  connectCamera(camera: OverviewCamera | null): void {
+    const next = camera?.hasOverviewCamera ? camera : null;
+    if (this.disposed || this.camera === next) return;
+    this.unbindCamera?.();
+    this.unbindCamera = null;
+    this.camera = null;
+    this.lastCameraView = null;
+    this.cancelViewMove();
+    if (!next) return;
+    this.camera = next;
+    this.unbindCamera = next.onOverviewCameraChange(() => this.syncFromCamera());
+    this.syncFromCamera();
+  }
+
+  /** 定位 POI 时让独立的三维飞行动画接管，不把上一帧地图手势写回相机。 */
+  cancelViewMove(): void {
+    if (this.viewFrame !== null) cancelAnimationFrame(this.viewFrame);
+    this.viewFrame = null;
+    this.view.cancelAnimations();
+  }
+
+  private scheduleCameraUpdate(): void {
+    if (!this.camera || this.disposed || this.applyingCamera || this.viewFrame !== null) return;
+    this.viewFrame = requestAnimationFrame(() => {
+      try {
+        const camera = this.camera;
+        const center = this.view.getCenter();
+        const resolution = this.view.getResolution();
+        if (!camera || !center || !resolution) return;
+        const location = fromOlCoordinate(center);
+        const view = { ...location, metersPerPixel: resolution * latitudeScale(location.latitude) };
+        if (camera.setOverviewView(view)) {
+          // 记录地图请求值。若相机做了裁剪，手势结束后允许实际视图回推一次，应用过程不会反向写回。
+          this.lastCameraView = view;
+        }
+      } finally {
+        this.viewFrame = null;
+      }
+    });
+  }
+
+  private syncFromCamera(): void {
+    if (this.viewFrame !== null || this.view.getInteracting() || this.view.getAnimating()) return;
+    const view = this.camera?.getOverviewView();
+    if (!view || (this.lastCameraView && sameCameraView(view, this.lastCameraView))) return;
+    this.lastCameraView = view;
+    const latitude = Math.max(
+      -MERCATOR_MAX_LATITUDE,
+      Math.min(MERCATOR_MAX_LATITUDE, view.latitude),
+    );
+    const resolution = this.view.getConstrainedResolution(
+      view.metersPerPixel / latitudeScale(latitude),
+    );
+    const center = this.view.getConstrainedCenter(
+      toOlCoordinate(view.longitude, latitude),
+      resolution,
+    );
+    // OpenLayers 的属性变更同步派发；只屏蔽这次写入，不用延时锁吞掉下一次用户输入。
+    this.applyingCamera = true;
+    try {
+      this.view.setResolution(resolution);
+      this.view.setCenter(center);
+    } finally {
+      this.applyingCamera = false;
+    }
   }
 
   private resolveFeatureStyle(feature: Feature<Point>): Style {
@@ -326,6 +449,7 @@ export class OlOverviewMap {
   /** 幂等销毁：取消动画、解除事件、断观察器、释放图层与数据源、解绑 DOM 与 Map */
   destroy(): void {
     if (this.disposed) return;
+    this.connectCamera(null);
     this.disposed = true;
 
     this.view.cancelAnimations();

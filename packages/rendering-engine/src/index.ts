@@ -37,7 +37,7 @@ export { EffectFactory } from './three/effects';
 export type { EffectType } from './three/effects';
 
 export { OlOverviewMap } from './ol/overview-map';
-export type { OlOverviewMapOptions } from './ol/overview-map';
+export type { OlOverviewMapOptions, OverviewCamera, OverviewView } from './ol/overview-map';
 export {
   extractOverviewPois,
   resolvePoiCartographic,

@@ -17,6 +17,7 @@ import {
 import { CoordinateTransform } from '../fusion/coordinate';
 import { DEFAULT_VERTICAL_FOV, focusDistance } from '../three/framing';
 import { TwinViewer } from '../core/twin-viewer';
+import { CesiumEngine } from '../cesium/cesium-engine';
 
 function makeComp(overrides: Partial<SceneComponentInstance> = {}): SceneComponentInstance {
   return {
@@ -325,5 +326,55 @@ describe('阶段 5：OpenLayers POI 坐标投影与提取一致性', () => {
     viewer.clearHighlight();
     expect(fakeEntity.billboard.color).toEqual(Cesium.Color.WHITE);
     expect(fakeEntity.label.fillColor).toEqual(Cesium.Color.WHITE);
+  });
+
+  it('CesiumEngine.setOverviewView 在非北向垂直俯视时保持原朝向而不跳回正北', () => {
+    const ellipsoid = Cesium.Ellipsoid.WGS84;
+    const camera = new Cesium.Camera({
+      mapProjection: new Cesium.GeographicProjection(ellipsoid),
+      mode: Cesium.SceneMode.SCENE3D,
+      drawingBufferWidth: 800,
+      drawingBufferHeight: 600,
+      canvas: { clientWidth: 800, clientHeight: 600 },
+    } as never);
+    const origin = Cesium.Cartographic.fromDegrees(18.15, 68.04, 0);
+    camera.setView({
+      destination: ellipsoid.cartographicToCartesian(
+        new Cesium.Cartographic(origin.longitude, origin.latitude, 450),
+      ),
+      orientation: { heading: Cesium.Math.toRadians(90), pitch: -Math.PI / 2, roll: 0 },
+    });
+    const engine = new CesiumEngine({
+      container: {} as HTMLElement,
+      config: JSON.parse(JSON.stringify(DEFAULT_ENGINE_CONFIG.cesium)),
+      cesiumBaseUrl: '/cesium/',
+    });
+    const scene = {
+      mode: Cesium.SceneMode.SCENE3D,
+      canvas: { clientWidth: 800, clientHeight: 600 },
+      globe: { ellipsoid, show: false, getHeight: () => 0, pick: () => undefined },
+      requestRender: vi.fn(),
+    };
+    (engine as unknown as { viewer: unknown }).viewer = {
+      camera,
+      scene,
+      isDestroyed: () => false,
+    };
+
+    const before = engine.getOverviewView()!;
+    expect(before).not.toBeNull();
+    expect(
+      engine.setOverviewView(
+        { longitude: 18.25, latitude: 68.04, metersPerPixel: before.metersPerPixel },
+        vi.fn(),
+      ),
+    ).toBe(true);
+
+    expect(Cesium.Math.toDegrees(camera.heading)).toBeCloseTo(90, 2);
+    expect(Cesium.Math.toDegrees(camera.pitch)).toBeCloseTo(-90, 2);
+    const after = engine.getOverviewView()!;
+    expect(after.longitude).toBeCloseTo(18.25, 4);
+    expect(after.latitude).toBeCloseTo(68.04, 4);
+    expect(after.metersPerPixel).toBeCloseTo(before.metersPerPixel, 3);
   });
 });

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * OpenLayers 二维总览浮窗（阶段 5 / D-12 首版）。
+ * OpenLayers 二维总览浮窗，可与可用的 Cesium 相机连续联动。
  *
  * - 与三维场景展示同一批 POI（通过 extractOverviewPois 统一解析 WGS84 坐标）；
  * - 点击二维地图上的 POI 标记或下方列表项，触发 select-poi 事件由父级定位三维场景；
@@ -13,6 +13,7 @@ import {
   OlOverviewMap,
   extractOverviewPois,
   resolveOverviewBaseTileUrl,
+  type OverviewCamera,
   type OverviewPoiItem,
 } from '@dt/rendering-engine';
 import type { Cartographic, EngineConfig, SceneComponentInstance } from '@dt/shared-types';
@@ -22,6 +23,7 @@ const props = withDefaults(
   defineProps<{
     components: readonly SceneComponentInstance[];
     engineConfig?: EngineConfig | null;
+    camera?: OverviewCamera | null;
     /** 引擎实时解算出的 POI 坐标（绑定/自动吸附到三维模型时保持二三维同源） */
     resolvedPositions?: ReadonlyMap<string, Cartographic> | Record<string, Cartographic> | null;
     selectedPoiId?: string | null;
@@ -59,13 +61,14 @@ const pois = computed<OverviewPoiItem[]>(() =>
 const tileUrl = computed(() => resolveOverviewBaseTileUrl(props.engineConfig));
 
 function handleSelectPoi(poi: OverviewPoiItem): void {
+  mapInstance.value?.cancelViewMove();
   activePoiId.value = poi.id;
   mapInstance.value?.setSelectedPoi(poi.id);
   emit('select-poi', poi);
 }
 
 function handleListClick(poi: OverviewPoiItem): void {
-  mapInstance.value?.centerOnPoi(poi.id, 16);
+  if (!props.camera?.hasOverviewCamera) mapInstance.value?.centerOnPoi(poi.id, 16);
   handleSelectPoi(poi);
 }
 
@@ -88,24 +91,26 @@ function mountMap(): void {
       ? { longitude: anchor.value.longitude, latitude: anchor.value.latitude, zoom: 13 }
       : undefined,
     tileUrl: tileUrl.value,
-    onSelectPoi: (poi) => {
-      activePoiId.value = poi.id;
-      emit('select-poi', poi);
-    },
+    onSelectPoi: handleSelectPoi,
   });
+  mapInstance.value.connectCamera(props.camera ?? null);
   if (activePoiId.value) {
     mapInstance.value.setSelectedPoi(activePoiId.value);
   }
 }
 
-onMounted(() => {
-  mountMap();
-});
+onMounted(mountMap);
+
+watch(
+  () => props.camera,
+  (camera) => mapInstance.value?.connectCamera(camera ?? null),
+);
 
 watch(
   pois,
   (nextPois, prevPois) => {
-    const shouldAutoFit = (prevPois?.length ?? 0) === 0 && nextPois.length > 0;
+    const shouldAutoFit =
+      !props.camera?.hasOverviewCamera && (prevPois?.length ?? 0) === 0 && nextPois.length > 0;
     mapInstance.value?.setPois(nextPois, { fit: shouldAutoFit });
   },
   { deep: false },

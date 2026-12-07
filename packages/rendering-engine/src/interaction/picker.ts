@@ -157,7 +157,11 @@ export class Picker {
     let engine: PickResult['engine'] = 'CESIUM';
     this.ndc.set((x / w) * 2 - 1, -(y / h) * 2 + 1);
     this.raycaster.setFromCamera(this.ndc, this.opts.threeCamera);
-    const hits = this.raycaster.intersectObjects(this.opts.threeScene.children, true);
+    // Raycaster 不读取 visible；LOD/图层隐藏的根不进入射线遍历。
+    const roots = this.opts.threeScene.children.filter(
+      (root) => root.visible && !root.userData.ignorePick,
+    );
+    const hits = this.raycaster.intersectObjects(roots, true);
     for (const hit of hits) {
       if (this.isIgnored(hit.object)) continue;
       const root = this.findEntityRoot(hit.object);
@@ -202,7 +206,7 @@ export class Picker {
   private isIgnored(obj: THREE.Object3D): boolean {
     let cur: THREE.Object3D | null = obj;
     while (cur) {
-      if (cur.userData?.ignorePick) return true;
+      if (!cur.visible || cur.userData?.ignorePick) return true;
       cur = cur.parent;
     }
     return false;

@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount } from '@vue/test-utils';
-import { OlOverviewMap, type OverviewPoiItem } from '@dt/rendering-engine';
+import {
+  OlOverviewMap,
+  type OverviewCamera,
+  type OverviewPoiItem,
+  type OverviewView,
+} from '@dt/rendering-engine';
 import {
   ComponentType,
   DEFAULT_ENGINE_CONFIG,
@@ -149,6 +154,96 @@ describe('阶段 5：OpenLayers 二维总览生命周期、定位与资源释放
 
     expect(observeSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
     expect(disconnectSpy).toHaveBeenCalledTimes(observeSpy.mock.calls.length);
+  });
+
+  it('合并地图同帧视图变化，忽略相机回声并在销毁时取消待处理更新', async () => {
+    const map = new OlOverviewMap({
+      container: document.createElement('div'),
+      pois: [
+        {
+          id: 'p',
+          name: 'p',
+          label: 'p',
+          color: '#fff',
+          longitude: 18,
+          latitude: 68,
+          height: 0,
+          visible: true,
+        },
+      ],
+    });
+    let current: OverviewView | null = { longitude: 18, latitude: 67, metersPerPixel: 5 };
+    let changed: (() => void) | undefined;
+    const unsubscribe = vi.fn(() => {
+      changed = undefined;
+    });
+    const camera: OverviewCamera = {
+      hasOverviewCamera: true,
+      getOverviewView: () => current,
+      setOverviewView: vi.fn((view) => {
+        // 模拟三维端裁剪造成的比例差，后续不能再反推地图并触发第二次写入。
+        current = { ...view, metersPerPixel: view.metersPerPixel * 2 };
+        changed?.();
+        return true;
+      }),
+      onOverviewCameraChange: (handler) => {
+        changed = handler;
+        return unsubscribe;
+      },
+    };
+    const frame = () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => resolve());
+      });
+    try {
+      map.connectCamera(camera);
+      await frame();
+      expect(camera.setOverviewView).not.toHaveBeenCalled();
+
+      map.centerOnPoi('p', 14);
+      map.centerOnPoi('p', 15);
+      await frame();
+      expect(camera.setOverviewView).toHaveBeenCalledTimes(1);
+      expect(camera.setOverviewView).toHaveBeenLastCalledWith({
+        longitude: expect.closeTo(18),
+        latitude: expect.closeTo(68),
+        metersPerPixel: expect.closeTo(1.79, 1),
+      });
+      changed?.();
+      await frame();
+      expect(camera.setOverviewView).toHaveBeenCalledTimes(1);
+
+      current = null; // 朝天时没有有效地表注视点
+      changed?.();
+      current = { longitude: 179.9, latitude: 86, metersPerPixel: 2 };
+      changed?.();
+      await frame();
+      expect(camera.setOverviewView).toHaveBeenCalledTimes(1);
+
+      // 跨 180° 经线多圈平移后，等价经度（550° 与 -170°）应视为同一视图，不回弹拉回主世界
+      const view = (
+        map as unknown as { view: { setCenter: (c: number[]) => void; getCenter: () => number[] } }
+      ).view;
+      view.setCenter([(550 * 20037508.34) / 180, 0]);
+      await frame();
+      const setCalls = (camera.setOverviewView as ReturnType<typeof vi.fn>).mock.calls;
+      const writesAfterWrap = setCalls.length;
+      const lastWritten = setCalls[writesAfterWrap - 1][0] as OverviewView;
+      const wrappedX = view.getCenter()[0];
+      current = { longitude: -170, latitude: 0, metersPerPixel: lastWritten.metersPerPixel };
+      changed?.();
+      await frame();
+      expect(view.getCenter()[0]).toBeCloseTo(wrappedX, 3);
+      expect(camera.setOverviewView).toHaveBeenCalledTimes(writesAfterWrap);
+
+      map.centerOnPoi('p', 16);
+      map.destroy();
+      await frame();
+      expect(unsubscribe).toHaveBeenCalledOnce();
+      expect(camera.setOverviewView).toHaveBeenCalledTimes(writesAfterWrap);
+    } finally {
+      map.destroy();
+    }
   });
 
   it('PoiOverviewPanel 无 POI 时显示空态提示，隐藏图层与实时解算坐标同步生效', async () => {

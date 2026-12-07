@@ -78,11 +78,12 @@ const selectedPoiId = computed(() => {
 
 function handleOverviewSelectPoi(poi: OverviewPoiItem): void {
   store.selectNodes([poi.id]);
-  const focused = viewer.value?.focusPoi(poi.id, {
-    longitude: poi.longitude,
-    latitude: poi.latitude,
-    height: poi.height,
-  });
+  const focused = viewer.value?.focusPoi(
+    poi.id,
+    { longitude: poi.longitude, latitude: poi.latitude, height: poi.height },
+    undefined,
+    { topDown: true },
+  );
   overviewHighlightedPoiId = focused ? poi.id : null;
 }
 
@@ -635,6 +636,7 @@ const boxStyle = computed<Record<string, string>>(() => ({
         v-if="showOverview"
         :components="components"
         :engine-config="engineConfig"
+        :camera="viewer"
         :resolved-positions="resolvedPoiPositions"
         :selected-poi-id="selectedPoiId"
         @select-poi="handleOverviewSelectPoi"
