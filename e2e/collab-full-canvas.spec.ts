@@ -206,8 +206,9 @@ async function openEditorSession(
   const page = await context.newPage();
 
   await page.addInitScript(
-    ({ token, name }) => {
+    ({ token, name, socketOrigin }) => {
       if (window.self !== window.top) return;
+      (window as unknown as { __DT_SOCKET_ORIGIN__?: string }).__DT_SOCKET_ORIGIN__ = socketOrigin;
       localStorage.setItem('dt_access_token', token);
       localStorage.setItem('dt_token_expires_at', String(Date.now() + 3600_000));
       localStorage.setItem(
@@ -219,7 +220,7 @@ async function openEditorSession(
         }),
       );
     },
-    { token: userToken, name: username },
+    { token: userToken, name: username, socketOrigin: `http://127.0.0.1:${COLLAB_PORT}` },
   );
 
   const config = structuredClone(DEFAULT_ENGINE_CONFIG);

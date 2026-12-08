@@ -72,6 +72,7 @@ test.describe('场景生成与编辑器体验重构 · P2 联调验收', () => {
       if (res.status() >= 500) serverErrors.push(`${res.status()} ${res.url()}`);
     });
     let sceneId = '';
+    let createdAssetId = '';
 
     try {
       // ==================== P2-9：AI 场景生成 ====================
@@ -79,6 +80,51 @@ test.describe('场景生成与编辑器体验重构 · P2 联调验收', () => {
       await expect(page.getByRole('button', { name: /AI/i }).first()).toBeVisible({
         timeout: 20_000,
       });
+
+      // CI 干净空库不含预置 3D 模型资产：先检查并按需创建一条自包含测试资产夹具
+      createdAssetId = await page.evaluate(async () => {
+        const token =
+          localStorage.getItem('dt_access_token') || localStorage.getItem('access_token') || '';
+        const authHeaders: Record<string, string> = token
+          ? { Authorization: `Bearer ${token}` }
+          : {};
+        const listRes = await fetch('/api/v1/model-assets?page=1&pageSize=1', {
+          headers: authHeaders,
+        });
+        const listJson = (await listRes.json()) as { data?: { dataList?: Array<{ id: string }> } };
+        if ((listJson.data?.dataList?.length ?? 0) > 0) return '';
+
+        const formData = new FormData();
+        const gltfBlob = new Blob([JSON.stringify({ asset: { version: '2.0' } })], {
+          type: 'model/gltf+json',
+        });
+        formData.append('file', gltfBlob, 'e2e-p2-fixture.gltf');
+        const uploadRes = await fetch('/api/v1/files/upload', {
+          method: 'POST',
+          headers: authHeaders,
+          body: formData,
+        });
+        const uploadJson = (await uploadRes.json()) as { data?: { id?: string; url?: string } };
+        const fileId = uploadJson.data?.id;
+        const url = uploadJson.data?.url;
+        if (!fileId || !url) throw new Error(`上传测试模型失败：${JSON.stringify(uploadJson)}`);
+
+        const createRes = await fetch('/api/v1/model-assets', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
+          body: JSON.stringify({
+            assetName: `P2-E2E-夹具模型-${Date.now()}`,
+            assetType: 'GLTF',
+            fileId,
+            url,
+          }),
+        });
+        const createJson = (await createRes.json()) as { data?: { id?: string } };
+        const assetId = createJson.data?.id;
+        if (!assetId) throw new Error(`登记测试模型资产失败：${JSON.stringify(createJson)}`);
+        return assetId;
+      });
+
       await page.getByRole('button', { name: /AI/i }).first().click();
 
       const dialog = page.locator('.ai-form');
@@ -369,6 +415,19 @@ test.describe('场景生成与编辑器体验重构 · P2 联调验收', () => {
       expect(pageErrors).toEqual([]);
       expect(serverErrors).toEqual([]);
     } finally {
+      // 清理临时 3D 模型资产夹具
+      if (createdAssetId) {
+        await page
+          .evaluate(async (id) => {
+            const token =
+              localStorage.getItem('dt_access_token') || localStorage.getItem('access_token') || '';
+            await fetch(`/api/v1/model-assets/${id}`, {
+              method: 'DELETE',
+              headers: token ? { Authorization: `Bearer ${token}` } : {},
+            });
+          }, createdAssetId)
+          .catch(() => {});
+      }
       // 清理测试场景
       for (const sid of createdSceneIds) {
         await page

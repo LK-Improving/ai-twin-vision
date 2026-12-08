@@ -96,14 +96,16 @@ class RealtimeClient {
     if (!token) return; // 未登录：保持离线，由调用方在登录后重试
 
     await new Promise<void>((resolve) => {
-      const socket = io({
+      const socketOrigin = (globalThis as { __DT_SOCKET_ORIGIN__?: string }).__DT_SOCKET_ORIGIN__;
+      const options = {
         path: '/socket.io',
         auth: { token },
         transports: ['websocket', 'polling'],
         reconnection: true,
         reconnectionDelay: 1000,
         reconnectionDelayMax: 15_000,
-      });
+      };
+      const socket = socketOrigin ? io(socketOrigin, options) : io(options);
 
       socket.on('connect', () => {
         this.connected = true;

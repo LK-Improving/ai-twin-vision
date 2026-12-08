@@ -81,19 +81,23 @@ test.describe('脚本沙箱（真实浏览器 + 真实 Worker）', () => {
   });
 
   test('第二层：守卫拦不住的拼接绕过，由 Worker realm 遮蔽兜住', async ({ page }) => {
-    // 把 `window` 拆成两段字符串拼出来，正则守卫看不到完整标识符；
-    // 这正是守卫注释里自认的局限，所以运行期遮蔽必须接住它。
-    const concat = await runTransform(
+    // 严格模式 `.call(undefined)` 下，顶层与嵌套普通函数的 `this` 均为 undefined，
+    // 无法通过 `this['win' + 'dow']` 触达宿主全局。
+    const thisProbe = await runTransform(
       page,
-      "const name = 'win' + 'dow'; const v = this[name]; return v === undefined ? 'blocked' : 'leaked';",
+      "const name = 'win' + 'dow'; const inner = (function () { return this; })(); return this === undefined && inner === undefined && (this ? this[name] : undefined) === undefined ? 'blocked' : 'leaked';",
     );
-    expect(concat.ok, `拼接探测应可执行：${concat.error}`).toBe(true);
-    expect(concat.value, '沙箱的 this 不应携带宿主全局').toBe('blocked');
+    expect(thisProbe.ok, `this 拼接探测应可执行：${thisProbe.error}`).toBe(true);
+    expect(thisProbe.value, '严格模式沙箱的 this 不应携带宿主全局').toBe('blocked');
 
-    // 接收者是 null 原型：连原型链上的间接引用也没有
-    const proto = await runTransform(page, 'return Object.getPrototypeOf(this) === null;');
-    expect(proto.ok, `原型探测应可执行：${proto.error}`).toBe(true);
-    expect(proto.value, '沙箱接收者应为 null 原型对象').toBe(true);
+    // 把 `constructor` 拆成两段拼接绕过正则守卫，由 Worker lockdown 锁死原型链兜住
+    const ctorProbe = await runTransform(
+      page,
+      // cspell:disable-next-line
+      "const key = 'con' + 'structor'; const fn = () => {}; return fn[key] === undefined ? 'blocked' : 'leaked';",
+    );
+    expect(ctorProbe.ok, `构造器拼接探测应可执行：${ctorProbe.error}`).toBe(true);
+    expect(ctorProbe.value, 'Function.prototype.constructor 应已被 lockdown 锁死').toBe('blocked');
   });
 
   test('死循环脚本被超时终止，且不拖垮页面、不影响后续脚本', async ({ page }) => {
