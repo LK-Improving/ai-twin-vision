@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
+import { resetComputeClient } from '@dt/data-processor';
 import {
   OlOverviewMap,
   type OverviewCamera,
@@ -154,6 +155,64 @@ describe('阶段 5：OpenLayers 二维总览生命周期、定位与资源释放
 
     expect(observeSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
     expect(disconnectSpy).toHaveBeenCalledTimes(observeSpy.mock.calls.length);
+  });
+
+  it('忽略旧锚点的批量结果，使用最新模型绑定位置并保留选中', async () => {
+    const finish: Array<(longitude: number) => void> = [];
+    vi.stubGlobal(
+      'Worker',
+      class {
+        onmessage?: (event: { data: unknown }) => void;
+        postMessage(message: { id: number; channel: string; items: Array<{ id: string }> }) {
+          finish.push((longitude) =>
+            this.onmessage?.({
+              data: {
+                channel: message.channel,
+                id: message.id,
+                ok: true,
+                results: message.items.map(({ id }) => ({
+                  id,
+                  cartographic: { longitude, latitude: 30, height: 0 },
+                })),
+              },
+            }),
+          );
+        }
+        terminate() {}
+      },
+    );
+    const config = structuredClone(DEFAULT_ENGINE_CONFIG);
+    config.threejs.anchor = { longitude: 10, latitude: 30, height: 0 };
+    const local = makePoi('local', '局部点', 0, 0);
+    local.position = { position: { x: 100, y: 0, z: 0 } };
+    const wrapper = mount(PoiOverviewPanel, {
+      props: { components: [local], engineConfig: config, selectedPoiId: local.id },
+    });
+    try {
+      await wrapper.setProps({
+        engineConfig: {
+          ...config,
+          threejs: { ...config.threejs, anchor: { longitude: 20, latitude: 30, height: 0 } },
+        },
+      });
+      expect(finish).toHaveLength(2);
+      finish[1](20.001);
+      await flushPromises();
+      expect(wrapper.get('.ol-poi-item').classes()).toContain('active');
+      expect(wrapper.get('.ol-poi-coord').text()).toContain('20.0010');
+      finish[0](10.001);
+      await flushPromises();
+      expect(wrapper.get('.ol-poi-coord').text()).toContain('20.0010');
+      await wrapper.setProps({
+        resolvedPositions: new Map([[local.id, { longitude: 30, latitude: 30, height: 0 }]]),
+      });
+      expect(wrapper.get('.ol-poi-coord').text()).toContain('30.0000');
+      expect(finish).toHaveLength(2);
+    } finally {
+      wrapper.unmount();
+      resetComputeClient();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('合并地图同帧视图变化，忽略相机回声并在销毁时取消待处理更新', async () => {

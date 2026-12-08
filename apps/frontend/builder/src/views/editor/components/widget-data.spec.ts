@@ -4,7 +4,8 @@ import { mount } from '@vue/test-utils';
 import { defineComponent, h } from 'vue';
 import { ComponentType, type WidgetNode } from '@dt/shared-types';
 import WidgetRenderer from '../../../../../../../packages/widgets/src/runtime/WidgetRenderer.vue';
-import { DataRuntime } from '@/views/preview/runtime/data-runtime';
+import { DataRuntime, type RealtimeChannel } from '@/views/preview/runtime/data-runtime';
+import { resetComputeClient } from '@dt/data-processor';
 import type { ScriptSandbox } from '@/sandbox';
 import ChartPie from '../../../../../../../packages/widgets/src/components/chart/ChartPie.vue';
 import StatBlock from '../../../../../../../packages/widgets/src/components/ui/StatBlock.vue';
@@ -84,6 +85,137 @@ describe('组件数据渲染', () => {
     });
     expect(wrapper.find('.value').text()).toBe(JSON.stringify(rows));
     runtime.dispose();
+  });
+
+  it('Worker 故障时保留最新点位并聚合一次，旧轮询与重新绑定的结果不会串写', async () => {
+    vi.useFakeTimers();
+    let starts = 0;
+    const fail: Array<() => void> = [];
+    vi.stubGlobal(
+      'Worker',
+      class {
+        constructor() {
+          starts += 1;
+        }
+        onerror?: () => void;
+        postMessage() {
+          fail.push(() => this.onerror?.());
+        }
+        terminate() {}
+      },
+    );
+    const binding = {
+      mode: 'device' as const,
+      deviceId: 'device',
+      propertyCode: 'temp',
+      refreshInterval: 0,
+    };
+    const first = node('first', binding);
+    const second = node('second', binding);
+    const any = node('any', { ...binding, propertyCode: undefined });
+    let push!: Parameters<RealtimeChannel['onTelemetry']>[0];
+    const channel: RealtimeChannel = {
+      connected: true,
+      subscribeDevices: vi.fn(),
+      unsubscribeDevices: vi.fn(),
+      onTelemetry(handler) {
+        push = handler;
+        return vi.fn();
+      },
+      onConnection: () => vi.fn(),
+    };
+    const polls: Array<() => void> = [];
+    const request = vi.fn(() => new Promise((resolve) => polls.push(() => resolve({ value: 1 }))));
+    const onError = vi.fn();
+    const runtime = new DataRuntime(
+      {
+        nodes: new Map(),
+        request: request as ConstructorParameters<typeof DataRuntime>[0]['request'],
+        onError,
+      },
+      {} as ScriptSandbox,
+    );
+    try {
+      runtime.attachRealtime(channel);
+      for (const widget of [first, second, any]) runtime.bind(widget);
+      const timestamp = '2026-12-07T10:00:00Z';
+      const send = (...points: Array<[string, number]>) =>
+        push({
+          deviceId: 'device',
+          points: points.map(([propertyCode, value]) => ({ propertyCode, value, timestamp })),
+        });
+      send(['temp', 10], ['temp', 30], ['state', 5]);
+      await vi.advanceTimersByTimeAsync(120);
+      expect(starts).toBe(1);
+      fail.shift()?.();
+      await vi.advanceTimersByTimeAsync(0);
+      for (const widget of [first, second]) {
+        expect(widget.props.__data).toEqual({ propertyCode: 'temp', value: 30, timestamp });
+        expect(widget.props.__telemetry).toMatchObject({ count: 2, last: 30, avg: 20, timestamp });
+      }
+      expect(any.props.__telemetry).toMatchObject({ propertyCode: 'state', last: 5, count: 1 });
+      polls.splice(0).forEach((resolve) => resolve());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(first.props.__data).toMatchObject({ value: 30 });
+
+      send(['temp', 50]);
+      await vi.advanceTimersByTimeAsync(120);
+      expect(starts).toBe(2);
+      runtime.bind(first);
+      fail.shift()?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(first.props.__data).toMatchObject({ value: 30 });
+      expect(first.props.__telemetry).toBeUndefined();
+      expect(second.props.__data).toMatchObject({ value: 50 });
+      expect(onError).not.toHaveBeenCalled();
+    } finally {
+      runtime.dispose();
+      resetComputeClient();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('轮询超过刷新间隔时仍接受已完成的新数据，并忽略迟到的旧响应', async () => {
+    vi.useFakeTimers();
+    const widget = node('poll', { mode: 'device', deviceId: 'device', refreshInterval: 200 });
+    const pending: Array<(value: number) => void> = [];
+    const request = <T>() =>
+      new Promise<T>((resolve) => {
+        pending.push((value) => resolve({ value } as T));
+      });
+    const runtime = new DataRuntime({ nodes: new Map(), request }, {} as ScriptSandbox);
+    try {
+      runtime.bind(widget);
+      await vi.advanceTimersByTimeAsync(200);
+      pending[0](1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(widget.props.__data).toEqual({ value: 1 });
+      await vi.advanceTimersByTimeAsync(200);
+      pending[2](3);
+      await vi.advanceTimersByTimeAsync(0);
+      pending[1](2);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(widget.props.__data).toEqual({ value: 3 });
+
+      const subscribeDevices = vi.fn();
+      runtime.attachRealtime({
+        connected: true,
+        subscribeDevices,
+        unsubscribeDevices: vi.fn(),
+        onTelemetry: () => vi.fn(),
+        onConnection: () => vi.fn(),
+      });
+      expect(subscribeDevices).toHaveBeenCalledWith(['device']);
+      expect(pending).toHaveLength(4);
+      pending[3](4);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(pending).toHaveLength(4);
+      expect(widget.props.__data).toEqual({ value: 4 });
+    } finally {
+      runtime.dispose();
+      vi.useRealTimers();
+    }
   });
 
   it('脚本间隔至少 200ms，执行中跳过触发，停止后不再写入', async () => {

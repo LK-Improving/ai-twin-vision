@@ -11,7 +11,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vu
 import 'ol/ol.css';
 import {
   OlOverviewMap,
-  extractOverviewPois,
+  prepareOverviewPoiProjection,
   resolveOverviewBaseTileUrl,
   type OverviewCamera,
   type OverviewPoiItem,
@@ -50,13 +50,29 @@ const anchor = computed(
   () => props.engineConfig?.threejs?.anchor ?? props.engineConfig?.cesium?.initialView,
 );
 
-const pois = computed<OverviewPoiItem[]>(() =>
-  extractOverviewPois(props.components, {
-    anchor: anchor.value,
-    layers: props.engineConfig?.layers,
-    resolvedPositions: props.resolvedPositions ?? undefined,
-  }),
+const projection = shallowRef<Awaited<ReturnType<typeof prepareOverviewPoiProjection>>>();
+watch(
+  () =>
+    prepareOverviewPoiProjection(props.components, {
+      anchor: anchor.value,
+      layers: props.engineConfig?.layers,
+    }),
+  (next, _, onCleanup) => {
+    if (typeof next === 'function') {
+      projection.value = next;
+      return;
+    }
+    let current = true;
+    onCleanup(() => {
+      current = false;
+    });
+    void next.then((resolved) => {
+      if (current) projection.value = resolved;
+    });
+  },
+  { immediate: true },
 );
+const pois = computed(() => projection.value?.(props.resolvedPositions ?? undefined) ?? []);
 
 const tileUrl = computed(() => resolveOverviewBaseTileUrl(props.engineConfig));
 
@@ -112,6 +128,7 @@ watch(
     const shouldAutoFit =
       !props.camera?.hasOverviewCamera && (prevPois?.length ?? 0) === 0 && nextPois.length > 0;
     mapInstance.value?.setPois(nextPois, { fit: shouldAutoFit });
+    if (activePoiId.value) mapInstance.value?.setSelectedPoi(activePoiId.value);
   },
   { deep: false },
 );

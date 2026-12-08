@@ -83,7 +83,8 @@ const selectedPoiId = ref<string | null>(null);
 const resolvedPoiPositions = shallowRef<Map<string, Cartographic>>(new Map());
 
 function refreshResolvedPoiPositions(): void {
-  resolvedPoiPositions.value = viewer.value?.getResolvedPoiPositions() ?? new Map();
+  resolvedPoiPositions.value =
+    viewer.value?.getResolvedPoiPositions({ attachedOnly: true }) ?? new Map();
 }
 
 function handleOverviewSelectPoi(poi: OverviewPoiItem): void {
@@ -356,7 +357,12 @@ async function initViewer(): Promise<void> {
   }
   for (const comp of poiComps) {
     try {
-      await instance.addEntity(comp);
+      // 引擎会回填经纬度和吸附信息，页面保留场景原始坐标供二维总览批量换算。
+      await instance.addEntity({
+        ...comp,
+        position: { ...comp.position },
+        componentConfig: { ...comp.componentConfig },
+      });
     } catch (err) {
       console.warn('[preview] POI 加载失败', comp.id, err);
     }

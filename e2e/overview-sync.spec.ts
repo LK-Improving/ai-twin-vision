@@ -97,7 +97,28 @@ for (const { entry, button, authenticated } of entries) {
         );
       });
     }
+    await page.addInitScript(() => {
+      const batches: Array<{ ids: string[]; completed: boolean }> = [];
+      Object.assign(window, { coordinateBatches: batches });
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (message, transfer) {
+        if (message?.op === 'local-to-wgs84') {
+          const batch = {
+            ids: message.items.map((item: { id: string }) => item.id),
+            completed: false,
+          };
+          batches.push(batch);
+          this.addEventListener('message', function onResponse(event) {
+            if (event.data.id !== message.id) return;
+            batch.completed = event.data.ok && event.data.results.length === batch.ids.length;
+            this.removeEventListener('message', onResponse);
+          });
+        }
+        Reflect.apply(post, this, [message, transfer ?? []]);
+      };
+    });
     const config = structuredClone(DEFAULT_ENGINE_CONFIG);
+    config.threejs.anchor = { longitude: 18, latitude: 68, height: 0 };
     config.cesium.enabled = true;
     config.cesium.imageryLayers = [];
     config.cesium.scene = {
@@ -137,6 +158,18 @@ for (const { entry, button, authenticated } of entries) {
           visible: true,
           sortOrder: 0,
         },
+        ...['east', 'north'].map((direction, index) => ({
+          id: `local-${direction}`,
+          sceneId: 'overview-fixture',
+          componentId: 'poi-definition',
+          componentType: 'POI',
+          name: `局部-${direction}`,
+          componentConfig: { label: `局部-${direction}` },
+          position: { position: { x: index === 0 ? 100 : 0, y: index === 1 ? 100 : 0, z: 0 } },
+          layerId: null,
+          visible: true,
+          sortOrder: index + 1,
+        })),
       ],
     };
     await page.route('**/socket.io/**', (route) => route.fulfill({ status: 503 }));
@@ -155,6 +188,20 @@ for (const { entry, button, authenticated } of entries) {
     const panel = page.getByTestId('ol-overview-panel');
     const map = panel.locator('.ol-viewport');
     await expect(map).toBeVisible();
+    await expect(panel.locator('[data-poi-id="local-east"]')).toBeVisible();
+    await expect(panel.locator('[data-poi-id="local-north"]')).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (
+              window as Window & {
+                coordinateBatches?: Array<{ ids: string[]; completed: boolean }>;
+              }
+            ).coordinateBatches,
+        ),
+      )
+      .toContainEqual({ ids: ['local-east', 'local-north'], completed: true });
     const distance = (state: Awaited<ReturnType<typeof read>>) => {
       if (!state.map || !state.camera) return Infinity;
       return Math.hypot(

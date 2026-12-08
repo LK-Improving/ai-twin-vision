@@ -1,3 +1,6 @@
+import { createServer, type Server as HttpServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { BizCode } from '../packages/shared-types/src/common/error-code';
 import { DEFAULT_ENGINE_CONFIG } from '../packages/shared-types/src/dto/engine';
@@ -181,6 +184,104 @@ test('IoT 设备属性可在数据面板试跑并由预览页轮询', async ({ p
   value = 42;
   await expect(metric).toHaveText('42');
   expect(calls.length).toBeGreaterThan(count);
+});
+
+test('预览的 Socket.IO 遥测经真实 Worker 聚合，同一设备的两个组件共享统计', async ({ page }) => {
+  const deviceId = 'fixture-device';
+  const dataBinding: DataBinding = {
+    mode: 'device',
+    deviceId,
+    propertyCode: 'temperature',
+    fieldMap: { data: 'value' },
+    refreshInterval: 0,
+  };
+  await fixtures(page, [
+    node('iot-a', 0, dataBinding, 'METRIC_CARD'),
+    node('iot-b', 1, dataBinding, 'METRIC_CARD'),
+  ]);
+  await page.route(`**/api/v1/devices/${deviceId}/properties/**`, (route) =>
+    route.fulfill({
+      json: { code: BizCode.SUCCESS, data: { propertyCode: 'temperature', value: 1 } },
+    }),
+  );
+  await page.addInitScript(() => {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, transfer) {
+      if (message?.op === 'aggregate-telemetry') {
+        this.addEventListener('message', function onResponse(event) {
+          if (event.data.id !== message.id) return;
+          Object.assign(window, { telemetryResult: event.data.aggregates });
+          this.removeEventListener('message', onResponse);
+        });
+      }
+      Reflect.apply(post, this, [message, transfer ?? []]);
+    };
+  });
+  const requireBackend = createRequire(resolve('apps/backend/widget-server/package.json'));
+  interface TelemetrySocket {
+    once(event: string, listener: (payload: { deviceIds?: string[] }) => void): void;
+    emit(event: string, payload: unknown): void;
+  }
+  const { Server } = requireBackend('socket.io') as {
+    Server: new (http: HttpServer) => {
+      on(event: 'connection', listener: (socket: TelemetrySocket) => void): void;
+      close(callback: () => void): void;
+    };
+  };
+  const http = createServer();
+  const io = new Server(http);
+  io.on('connection', (socket) => {
+    socket.once('subscribe', (payload) => {
+      if (!payload.deviceIds?.includes(deviceId)) return;
+      socket.emit('telemetry', {
+        deviceId,
+        deviceCode: deviceId,
+        tenantId: 'fixture',
+        points: [10, 30].map((value, index) => ({
+          propertyCode: 'temperature',
+          value,
+          timestamp: `2026-12-07T10:00:0${index}Z`,
+        })),
+      });
+    });
+  });
+  await new Promise<void>((done) => http.listen(0, '127.0.0.1', done));
+  const address = http.address();
+  if (!address || typeof address === 'string') throw new Error('未获取到本地遥测服务端口');
+  try {
+    await page.addInitScript((port) => {
+      const NativeWebSocket = window.WebSocket;
+      window.WebSocket = class extends NativeWebSocket {
+        constructor(url: string | URL, protocols?: string | string[]) {
+          const target = new URL(url, location.href);
+          if (target.pathname === '/socket.io/') target.port = String(port);
+          super(target, protocols);
+        }
+      };
+    }, address.port);
+    await page.goto('/preview/p1-scene');
+    for (const id of ['iot-a', 'iot-b']) {
+      await expect(page.locator(`[data-node-id="${id}"] .dt-metric__value`)).toHaveText('30');
+    }
+    await expect
+      .poll(() =>
+        page.evaluate(() => (window as Window & { telemetryResult?: unknown }).telemetryResult),
+      )
+      .toEqual([
+        {
+          deviceId,
+          propertyCode: 'temperature',
+          count: 2,
+          last: 30,
+          min: 10,
+          max: 30,
+          avg: 20,
+          timestamp: '2026-12-07T10:00:01Z',
+        },
+      ]);
+  } finally {
+    await new Promise<void>((done) => io.close(done));
+  }
 });
 
 test('公开大屏自动刷新，异常脚本不阻断其他节点', async ({ page }) => {

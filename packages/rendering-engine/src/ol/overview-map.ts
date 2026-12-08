@@ -1,19 +1,19 @@
-import OlMap from 'ol/Map';
-import View from 'ol/View';
-import Feature from 'ol/Feature';
-import Point from 'ol/geom/Point';
-import TileLayer from 'ol/layer/Tile';
-import VectorLayer from 'ol/layer/Vector';
-import Graticule from 'ol/layer/Graticule';
-import XYZ from 'ol/source/XYZ';
-import VectorSource from 'ol/source/Vector';
-import { Style, Circle as CircleStyle, Fill, Stroke, Text as TextStyle } from 'ol/style';
-import { defaults as defaultControls } from 'ol/control/defaults';
-import { defaults as defaultInteractions } from 'ol/interaction/defaults';
-import Interaction from 'ol/interaction/Interaction';
-import { unByKey } from 'ol/Observable';
-import type { EventsKey } from 'ol/events';
-import { isEmpty as isEmptyExtent } from 'ol/extent';
+import OlMap from 'ol/Map.js';
+import View from 'ol/View.js';
+import Feature from 'ol/Feature.js';
+import Point from 'ol/geom/Point.js';
+import TileLayer from 'ol/layer/Tile.js';
+import VectorLayer from 'ol/layer/Vector.js';
+import Graticule from 'ol/layer/Graticule.js';
+import XYZ from 'ol/source/XYZ.js';
+import VectorSource from 'ol/source/Vector.js';
+import { Style, Circle as CircleStyle, Fill, Stroke, Text as TextStyle } from 'ol/style.js';
+import { defaults as defaultControls } from 'ol/control/defaults.js';
+import { defaults as defaultInteractions } from 'ol/interaction/defaults.js';
+import Interaction from 'ol/interaction/Interaction.js';
+import { unByKey } from 'ol/Observable.js';
+import type { EventsKey } from 'ol/events.js';
+import { isEmpty as isEmptyExtent } from 'ol/extent.js';
 import { fromOlCoordinate, toOlCoordinate, type OverviewPoiItem } from './poi-projection';
 
 export interface OlOverviewMapOptions {

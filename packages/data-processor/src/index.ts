@@ -28,6 +28,20 @@ export {
   SANDBOX_TIMEOUT,
   type SandboxKind,
 } from './protocol';
+export {
+  batchLocalToWgs84,
+  ecefToWgs84,
+  localToWgs84,
+  wgs84ToEcef,
+  wgs84ToLocal,
+  WGS84,
+  type GeoBatchItem,
+  type GeoBatchResult,
+  type GeoPoint,
+  type Vec3,
+} from './geo';
+export { aggregateTelemetry, type TelemetryAggregate, type TelemetrySample } from './telemetry';
+export { getComputeClient, resetComputeClient, type ComputeClient } from './compute-client';
 
 /**
  * 脚本可调用能力的权威清单（编辑器提示与文档共用，避免说明与实现漂移）。

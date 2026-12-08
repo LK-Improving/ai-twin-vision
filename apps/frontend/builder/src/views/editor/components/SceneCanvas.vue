@@ -66,7 +66,8 @@ const resolvedPoiPositions = shallowRef<Map<string, Cartographic>>(new Map());
 let overviewHighlightedPoiId: string | null = null;
 
 function refreshResolvedPoiPositions(): void {
-  resolvedPoiPositions.value = viewer.value?.getResolvedPoiPositions() ?? new Map();
+  resolvedPoiPositions.value =
+    viewer.value?.getResolvedPoiPositions({ attachedOnly: true }) ?? new Map();
 }
 
 const selectedPoiId = computed(() => {

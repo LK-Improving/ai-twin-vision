@@ -8,5 +8,5 @@
  * 只想要纯计算（例如 Node 脚本或单测）时请 `import { resizeRect } from '@dt/layout-engine/core'`，
  * 避免把 Vue 依赖带进非浏览器环境。
  */
-export * from './core';
-export * from './vue';
+export * from './core.js';
+export * from './vue.js';

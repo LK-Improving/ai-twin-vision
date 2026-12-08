@@ -1334,12 +1334,13 @@ export class TwinViewer {
    * 获取所有已注册 POI 的最新解算地理坐标（含绑定/自动吸附到三维模型后的实时坐标），
    * 供 OpenLayers 二维总览保持与三维场景严格同源。
    */
-  getResolvedPoiPositions(): Map<string, Cartographic> {
+  getResolvedPoiPositions(options?: { attachedOnly?: boolean }): Map<string, Cartographic> {
     const out = new Map<string, Cartographic>();
     for (const entity of this.entityManager.list()) {
       if ((entity.instance.componentType ?? '') !== ComponentType.POI) continue;
-      const carto =
-        this.resolveAttachedPoi(entity) ?? resolvePoiCartographic(entity.instance, this.anchor);
+      const attached = this.resolveAttachedPoi(entity);
+      if (options?.attachedOnly && !attached && !this.attachedPoiConfig(entity)) continue;
+      const carto = attached ?? resolvePoiCartographic(entity.instance, this.anchor);
       if (carto) {
         out.set(entity.id, { ...carto });
       }

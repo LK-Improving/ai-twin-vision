@@ -6,10 +6,16 @@
  * 这样内核可以脱离浏览器单测，也便于其他框架复用。
  */
 import { ref, type Ref } from 'vue';
-import { parseDragPayload } from './drag-payload';
-import { snapToGrid } from './geometry';
-import { resizeRect, screenToCanvas } from './transform';
-import { GRID, type LibraryDragPayload, type Point, type Rect, type ResizeHandle } from './types';
+import { parseDragPayload } from './drag-payload.js';
+import { snapToGrid } from './geometry.js';
+import { resizeRect, screenToCanvas } from './transform.js';
+import {
+  GRID,
+  type LibraryDragPayload,
+  type Point,
+  type Rect,
+  type ResizeHandle,
+} from './types.js';
 
 /** 被拖动项：节点 id + 当前矩形 */
 export interface DragItem {

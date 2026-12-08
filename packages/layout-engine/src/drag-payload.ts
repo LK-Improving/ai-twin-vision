@@ -2,7 +2,7 @@
  * 组件库 → 画布的拖拽负载编解码（HTML5 dataTransfer）。
  * MIME 类型是前后端约定，改动会破坏已发布场景中的自定义拖放，故单点定义。
  */
-import type { LibraryDragPayload } from './types';
+import type { LibraryDragPayload } from './types.js';
 
 export const DRAG_MIME = 'application/x-dt-widget';
 

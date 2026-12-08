@@ -10,6 +10,7 @@ export default defineConfig({
   resolve: {
     alias: {
       '@dt/shared-types': fileURLToPath(new URL('../shared-types/src', import.meta.url)),
+      '@dt/data-processor': fileURLToPath(new URL('../data-processor/src', import.meta.url)),
     },
   },
   test: {

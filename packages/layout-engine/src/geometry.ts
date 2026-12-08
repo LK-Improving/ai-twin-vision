@@ -2,7 +2,7 @@
  * 纯几何原语：数值约束、网格吸附、矩形边线求取。
  * 无副作用、无 DOM 依赖，可单独测试。
  */
-import type { Rect, RectEdges } from './types';
+import type { Rect, RectEdges } from './types.js';
 
 /** 数值约束到 [min, max] */
 export function clamp(value: number, min: number, max: number): number {

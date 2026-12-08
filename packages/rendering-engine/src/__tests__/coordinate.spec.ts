@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { CoordinateTransform, toCesiumCartesian } from '../fusion/coordinate';
+import { batchLocalToWgs84 } from '@dt/data-processor';
+import {
+  CoordinateTransform,
+  batchLocalToCartographic,
+  toCesiumCartesian,
+} from '../fusion/coordinate';
 
 /**
  * 双引擎坐标融合的地基：Cesium 用 ECEF（米，地心固连），Three 微观场景用锚点处的 ENU 局部系。
@@ -93,6 +98,27 @@ describe('CoordinateTransform · 锚点 ENU 局部系', () => {
     expect(back.y).toBeCloseTo(local.y, 3);
     // 天向涉及椭球迭代求解，容差单独放宽到厘米级
     expect(back.z).toBeCloseTo(local.z, 1);
+  });
+
+  it('纯函数批量转换与 Cesium 逐点转换在米级内一致', async () => {
+    const local = new THREE.Vector3(320.5, -180.25, 12);
+    const cesium = CoordinateTransform.localToWgs84(local, anchor);
+    const [pure] = batchLocalToWgs84([{ id: 'a', local }], anchor);
+    const [viaClient] = await batchLocalToCartographic([{ id: 'a', local }], anchor);
+    expect(pure.cartographic.longitude).toBeCloseTo(cesium.longitude, 6);
+    expect(pure.cartographic.latitude).toBeCloseTo(cesium.latitude, 6);
+    expect(pure.cartographic.height).toBeCloseTo(cesium.height, 1);
+    expect(viaClient.cartographic).toEqual(pure.cartographic);
+  });
+
+  it('批量转换落在北极轴线上时仍与 Cesium 对齐', async () => {
+    const pole = { longitude: 0, latitude: 90, height: 100 };
+    const x = CoordinateTransform.wgs84ToCartesian(pole).x;
+    const local = new THREE.Vector3(0, x, 0);
+    const expected = CoordinateTransform.localToWgs84(local, pole);
+    const [{ cartographic }] = await batchLocalToCartographic([{ id: 'pole', local }], pole);
+    expect(cartographic.latitude).toBeCloseTo(expected.latitude, 8);
+    expect(cartographic.height).toBeCloseTo(expected.height, 6);
   });
 
   it('远离锚点时误差不随距离爆炸（10 公里量级仍可用）', () => {

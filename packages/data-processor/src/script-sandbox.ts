@@ -10,7 +10,6 @@
  *
  * fail-closed 原则：环境不支持 Worker 时拒绝执行并报错，绝不静默回退到主线程直跑。
  */
-import SandboxWorker from './sandbox.worker?worker';
 import { formatGuardIssues, scanScript } from './guard';
 import { dispatchCapability, jsonSafe, type CapabilityHost } from './capabilities';
 import {
@@ -116,7 +115,7 @@ export class ScriptSandbox {
         return createIsolatedWorker(cachedSource);
       }
       // 无 DOM 环境回退（如嵌套 Worker）：仍具备静态守卫 + 运行时自剥离 + 严格模式 + 原型冻结
-      return new SandboxWorker();
+      return new Worker(new URL('./sandbox.worker.ts', import.meta.url), { type: 'module' });
     };
   }
 
