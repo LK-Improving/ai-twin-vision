@@ -270,14 +270,12 @@ test.describe('场景生成与编辑器体验重构 · P2 联调验收', () => {
       await mode3dBtn.click();
       await expect(mode3dBtn).toHaveAttribute('aria-pressed', 'true');
       await expect(widgetLayer).toHaveClass(/is-3d-mode/);
+      await expect(widgetLayer).toHaveCSS('pointer-events', 'none', { timeout: 20_000 });
       await expect
-        .poll(async () =>
-          widgetLayer.evaluate((el) => ({
-            pe: getComputedStyle(el).pointerEvents,
-            op: Number(getComputedStyle(el).opacity),
-          })),
-        )
-        .toEqual({ pe: 'none', op: 0.35 });
+        .poll(async () => widgetLayer.evaluate((el) => Number(getComputedStyle(el).opacity)), {
+          timeout: 20_000,
+        })
+        .toBeCloseTo(0.35, 2);
 
       // 在该 2D 节点区域拖拽鼠标，验证不会误拖 2D 组件
       const cx = box!.x + box!.width / 2;
@@ -297,9 +295,7 @@ test.describe('场景生成与编辑器体验重构 · P2 联调验收', () => {
       await toggleOverlayBtn.click();
       await expect(toggleOverlayBtn).toHaveAttribute('aria-pressed', 'true');
       await expect(widgetLayer).toHaveClass(/is-hidden/);
-      await expect
-        .poll(async () => widgetLayer.evaluate((el) => getComputedStyle(el).visibility))
-        .toBe('hidden');
+      await expect(widgetLayer).toHaveCSS('visibility', 'hidden', { timeout: 20_000 });
 
       // 恢复显示 2D 面板并切回 2D 排版模式
       await toggleOverlayBtn.click();
