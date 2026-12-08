@@ -65,6 +65,8 @@ test.describe('场景生成与编辑器体验重构 · P2 联调验收', () => {
   test('P2-9/10/11：AI 五区骨架防重叠与预选 3D 资产、2D/3D 模式切换、stateVars 与 {{ expr }} 联动', async ({
     page,
   }) => {
+    // 生成 + 编辑器三维 + 预览串在一条里，CI 软渲染下 120s 会在切回 2D 时被总超时掐断
+    test.setTimeout(180_000);
     const pageErrors: string[] = [];
     const serverErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));

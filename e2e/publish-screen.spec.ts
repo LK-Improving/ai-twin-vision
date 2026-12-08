@@ -32,7 +32,10 @@ async function publishAndGetScreenUrl(page: Page): Promise<string> {
   await expect(link).toBeVisible();
 
   const url = await link.inputValue();
-  expect(url, '发布后应给出 /screen/<token> 形式的公开地址').toMatch(/\/screen\/[0-9a-zA-Z-]{8,}$/);
+  // 发布令牌是 randomBytes(12).toString('base64url')，字符集含 _ 和 -
+  expect(url, '发布后应给出 /screen/<token> 形式的公开地址').toMatch(
+    /\/screen\/[0-9A-Za-z_-]{8,}$/,
+  );
 
   await dialog.getByRole('button', { name: '完成' }).click();
   return url;
