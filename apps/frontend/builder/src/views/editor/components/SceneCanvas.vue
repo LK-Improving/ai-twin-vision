@@ -232,7 +232,11 @@ function onPick(res: { entityId?: string }): void {
 function onStats(s: PerfStats): void {
   store.perfStats = s;
 }
+let degradeNotified = false;
 function onDegrade(): void {
+  // applyConfig 会把 LOD 降级档位清零，CI 软渲染会反复触发；同一会话只提示一次
+  if (degradeNotified) return;
+  degradeNotified = true;
   toast.warning('渲染性能不足，已自动降级以保证流畅');
 }
 
@@ -250,6 +254,7 @@ async function mountViewer(): Promise<void> {
   const previous = viewer.value;
   viewer.value = null;
   previous?.destroy();
+  degradeNotified = false;
   entitySigs.clear();
   entityUrls.clear();
   store.clearModelRuntime();

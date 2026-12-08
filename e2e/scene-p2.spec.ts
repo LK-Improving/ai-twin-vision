@@ -77,9 +77,9 @@ test.describe('场景生成与编辑器体验重构 · P2 联调验收', () => {
     try {
       // ==================== P2-9：AI 场景生成 ====================
       await page.goto('/scenes');
-      await expect(page.getByRole('button', { name: /AI/i }).first()).toBeVisible({
-        timeout: 20_000,
-      });
+      // 路由守卫要先拉 profile，CI 冷启动 / 上一轮三维软渲染把机器打满时 20s 不够
+      const aiGenerateBtn = page.getByRole('button', { name: 'AI 生成' });
+      await expect(aiGenerateBtn).toBeVisible({ timeout: 45_000 });
 
       // CI 干净空库不含预置 3D 模型资产：先检查并按需创建一条自包含测试资产夹具
       createdAssetId = await page.evaluate(async () => {
@@ -125,7 +125,7 @@ test.describe('场景生成与编辑器体验重构 · P2 联调验收', () => {
         return assetId;
       });
 
-      await page.getByRole('button', { name: /AI/i }).first().click();
+      await aiGenerateBtn.click();
 
       const dialog = page.locator('.ai-form');
       await expect(dialog).toBeVisible();
