@@ -9,6 +9,7 @@
  * 纵深防御（不依赖单一层）：
  * 1. 启动前闭包保留沙箱基础设施必需引用（postMessage / setTimeout / JSON / Function）；
  * 2. 锁死 Function / AsyncFunction / GeneratorFunction / AsyncGeneratorFunction 的 constructor，
+ *    cspell:disable-next-line
  *    切断 `(() => {})['con'+'structor']` 等原型链逃逸；
  * 3. 冻结内建对象与原型（Object.prototype / Array.prototype 等），杜绝共享 Worker 跨脚本污染；
  * 4. 沿 `self` 及其原型链硬删除/锁死所有网络、存储、次级上下文与通道 API；
