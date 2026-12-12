@@ -1,5 +1,55 @@
-import { ComponentType, type WidgetNode, type WidgetRect } from '@dt/shared-types';
-import type { PanelSpec, SceneDsl } from './types';
+import {
+  ComponentType,
+  type AiSceneModuleKey,
+  type WidgetNode,
+  type WidgetRect,
+} from '@dt/shared-types';
+import type { SceneDsl } from './types';
+import { visualToLayout } from './visual-plan';
+import { applyLayoutSkeleton } from './layout-skeleton';
+
+export interface DslToLayoutOptions {
+  /** 可选模块白名单；未提供时全部启用 */
+  modules?: AiSceneModuleKey[];
+}
+
+function isModuleEnabled(modules: AiSceneModuleKey[] | undefined, key: AiSceneModuleKey): boolean {
+  if (!modules || modules.length === 0) return true;
+  return modules.includes(key);
+}
+
+/** 按模块白名单过滤 visual 布局节点 */
+function filterVisualNodesByModules(
+  nodes: WidgetNode[],
+  modules?: AiSceneModuleKey[],
+): WidgetNode[] {
+  if (!modules || modules.length === 0) return nodes;
+  return nodes.filter((n) => {
+    if (n.type === ComponentType.TOP_BAR) return isModuleEnabled(modules, 'topbar');
+    if (n.type === ComponentType.METRIC_CARD) return isModuleEnabled(modules, 'kpi');
+    if (n.type === ComponentType.ALERT_LIST) return isModuleEnabled(modules, 'alerts');
+    if (n.type === ComponentType.STAT_BLOCK || n.type === ComponentType.NAV_TABS) {
+      return isModuleEnabled(modules, 'bottom');
+    }
+    if (
+      n.type === ComponentType.CHART_LINE ||
+      n.type === ComponentType.CHART_BAR ||
+      n.type === ComponentType.CHART_PIE ||
+      n.type === ComponentType.CHART_GAUGE ||
+      n.type === ComponentType.TABLE
+    ) {
+      return isModuleEnabled(modules, 'charts');
+    }
+    if (n.type === ComponentType.PANEL && n.children?.length) {
+      const hasAlert = n.children.some((c) => c.type === ComponentType.ALERT_LIST);
+      const hasKpi = n.children.every((c) => c.type === ComponentType.METRIC_CARD);
+      if (hasAlert && !isModuleEnabled(modules, 'alerts')) return false;
+      if (hasKpi && !isModuleEnabled(modules, 'kpi')) return false;
+      if (!hasAlert && !hasKpi && !isModuleEnabled(modules, 'charts')) return false;
+    }
+    return true;
+  });
+}
 
 /** 设计稿尺寸 */
 const W = 1920;
@@ -80,7 +130,14 @@ const ICON_LEAF = 'M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10 10-4.5 10-10S17.5 2 12 2z
  *   ALERT_LIST → 左下列告警面板；STAT_BLOCK → 底部大数字。
  * 若规划器未产出某槽位，使用基于 meta 的安全兜底，保证大屏不为空。
  */
-export function dslToLayout(dsl: SceneDsl): WidgetNode[] {
+export function dslToLayout(dsl: SceneDsl, options?: DslToLayoutOptions): WidgetNode[] {
+  const modules = options?.modules;
+  if (dsl.visual !== undefined) {
+    const rawVisualNodes = filterVisualNodesByModules(visualToLayout(dsl.visual), modules);
+    return applyLayoutSkeleton(rawVisualNodes, dsl.visual.canvas.width, dsl.visual.canvas.height, {
+      onlyWhenOverlapping: true,
+    });
+  }
   seq = 0;
   const nodes: WidgetNode[] = [];
   const panels = dsl.panels ?? [];
@@ -106,30 +163,32 @@ export function dslToLayout(dsl: SceneDsl): WidgetNode[] {
   );
 
   // 顶部通栏
-  const topbar = panels.find((p) => p.type === 'TOP_BAR' || p.slot === 'topbar');
-  nodes.push(
-    node({
-      id: 'ai-topbar',
-      type: ComponentType.TOP_BAR,
-      name: '顶部通栏',
-      x: 0,
-      y: 0,
-      w: W,
-      h: 92,
-      z: 30,
-      props: {
-        title: topbar?.title ?? dsl.meta.title,
-        subtitle: dsl.meta.summary ?? '',
-        tabs: topbar?.tabs ?? ['综合总览', '招商引资', '环保监管', '安全生产', '经济运行'],
-        activeIndex: 0,
-        userName: '管理员',
-        showTools: true,
-        color: '#00e0ff',
-      },
-    }),
-  );
+  if (isModuleEnabled(modules, 'topbar')) {
+    const topbar = panels.find((p) => p.type === 'TOP_BAR' || p.slot === 'topbar');
+    nodes.push(
+      node({
+        id: 'ai-topbar',
+        type: ComponentType.TOP_BAR,
+        name: '顶部通栏',
+        x: 0,
+        y: 0,
+        w: W,
+        h: 92,
+        z: 30,
+        props: {
+          title: topbar?.title ?? dsl.meta.title,
+          subtitle: dsl.meta.summary ?? '',
+          tabs: topbar?.tabs ?? ['综合总览', '招商引资', '环保监管', '安全生产', '经济运行'],
+          activeIndex: 0,
+          userName: '管理员',
+          showTools: true,
+          color: '#00e0ff',
+        },
+      }),
+    );
+  }
 
-  // 顶部核心 KPI 卡（导航下方一排）
+  // 核心 KPI 数据
   const kpi = panels.find((p) => p.type === 'METRIC_CARD' || p.slot === 'kpi-row') ?? {
     slot: 'kpi-row',
     type: 'METRIC_CARD' as const,
@@ -142,73 +201,21 @@ export function dslToLayout(dsl: SceneDsl): WidgetNode[] {
     trend?: number;
     color?: string;
   }>;
-  metrics.forEach((m, i) => {
-    nodes.push(
-      node({
-        id: `ai-kpi-${i}`,
-        type: ComponentType.METRIC_CARD,
-        name: m.title ?? '指标',
-        x: 496 + i * 236,
-        y: 100,
-        w: 220,
-        h: 74,
-        z: 12,
-        props: {
-          title: m.title ?? '指标',
-          value: m.value ?? 0,
-          unit: m.unit ?? '',
-          trend: m.trend ?? 0,
-          color: m.color ?? '#00d8ff',
-          icon: ICON_BUILDING,
-        },
-      }),
-    );
-  });
 
   // 左列图表 / 告警
   const pie = panels.find((p) => p.type === 'CHART_PIE');
   const line = panels.find((p) => p.type === 'CHART_LINE');
   const alert = panels.find((p) => p.type === 'ALERT_LIST' || p.slot === 'alerts');
 
-  if (pie) {
-    nodes.push(
-      panel({
-        id: 'ai-pie',
-        title: pie.title ?? '业态分布',
-        x: 20,
-        y: 620,
-        w: 420,
-        h: 186,
-        children: [
-          node({
-            type: ComponentType.CHART_PIE,
-            name: '业态分布',
-            x: 10,
-            y: 34,
-            w: 400,
-            h: 144,
-            props: {
-              nameField: 'name',
-              valueField: 'value',
-              doughnut: true,
-              legend: true,
-              colors: ['#00d8ff', '#36cfc9', '#ffcc00', '#ff7a45', '#9254de'],
-              data: pie.data ?? [],
-            },
-          }),
-        ],
-      }),
-    );
-  }
-  if (line) {
+  if (isModuleEnabled(modules, 'charts') && line) {
     nodes.push(
       panel({
         id: 'ai-line',
         title: line.title ?? '趋势',
         x: 20,
-        y: 412,
+        y: 112,
         w: 420,
-        h: 196,
+        h: 270,
         headerTabs: ['月度', '年度'],
         children: [
           node({
@@ -217,7 +224,7 @@ export function dslToLayout(dsl: SceneDsl): WidgetNode[] {
             x: 10,
             y: 36,
             w: 400,
-            h: 150,
+            h: 224,
             props: {
               title: '',
               xField: 'name',
@@ -234,15 +241,45 @@ export function dslToLayout(dsl: SceneDsl): WidgetNode[] {
       }),
     );
   }
-  if (alert) {
+  if (isModuleEnabled(modules, 'charts') && pie) {
+    nodes.push(
+      panel({
+        id: 'ai-pie',
+        title: pie.title ?? '业态分布',
+        x: 20,
+        y: 394,
+        w: 420,
+        h: 260,
+        children: [
+          node({
+            type: ComponentType.CHART_PIE,
+            name: '业态分布',
+            x: 10,
+            y: 36,
+            w: 400,
+            h: 214,
+            props: {
+              nameField: 'name',
+              valueField: 'value',
+              doughnut: true,
+              legend: true,
+              colors: ['#00d8ff', '#36cfc9', '#ffcc00', '#ff7a45', '#9254de'],
+              data: pie.data ?? [],
+            },
+          }),
+        ],
+      }),
+    );
+  }
+  if (isModuleEnabled(modules, 'alerts') && alert) {
     nodes.push(
       panel({
         id: 'ai-alert',
         title: alert.title ?? '实时告警',
         x: 20,
-        y: 818,
+        y: 666,
         w: 420,
-        h: 226,
+        h: 290,
         borderColor: '#ff7a45',
         children: [
           node({
@@ -251,7 +288,7 @@ export function dslToLayout(dsl: SceneDsl): WidgetNode[] {
             x: 10,
             y: 36,
             w: 400,
-            h: 174,
+            h: 244,
             props: { autoScroll: true, items: alert.alerts ?? [] },
           }),
         ],
@@ -259,33 +296,35 @@ export function dslToLayout(dsl: SceneDsl): WidgetNode[] {
     );
   }
 
-  // 右列：核心指标组（取前 3 个 KPI 做紧凑卡）
-  if (metrics.length > 0) {
-    const rightMetrics = metrics.slice(0, 3);
+  // 右列：核心指标组（放在右栏顶部，确保中央 3D 安全留白区清晰无遮挡）
+  if (isModuleEnabled(modules, 'kpi') && metrics.length > 0) {
+    const rightMetrics = metrics.slice(0, 4);
     nodes.push(
       panel({
         id: 'ai-right-metrics',
-        title: '重点指标实时监控',
+        title: '核心指标总览',
         x: 1480,
-        y: 186,
+        y: 112,
         w: 420,
-        h: 238,
-        headerTabs: ['粉尘数据', '安全数据', '能耗数据'],
+        h: 44 + rightMetrics.length * 76,
+        headerTabs: ['综合指标', '运行态势'],
         children: rightMetrics.map((m, i) =>
           node({
+            id: `ai-kpi-${i}`,
             type: ComponentType.METRIC_CARD,
             name: m.title ?? '指标',
-            x: 12,
-            y: 40 + i * 68,
-            w: 396,
-            h: 60,
+            x: 10,
+            y: 40 + i * 74,
+            w: 400,
+            h: 66,
             props: {
               title: m.title ?? '指标',
               value: m.value ?? 0,
               unit: m.unit ?? '',
               trend: m.trend ?? 0,
               color: m.color ?? '#00d8ff',
-              icon: i === 0 ? ICON_LEAF : i === 1 ? ICON_TARGET : ICON_MONEY,
+              icon:
+                i === 0 ? ICON_BUILDING : i === 1 ? ICON_LEAF : i === 2 ? ICON_TARGET : ICON_MONEY,
               compact: true,
             },
           }),
@@ -294,23 +333,28 @@ export function dslToLayout(dsl: SceneDsl): WidgetNode[] {
     );
   }
 
-  // 底部大数字组
+  // 底部大数字组（严格落入底栏 460..1460, y: 980..1060）
   const stat = panels.find((p) => p.type === 'STAT_BLOCK' || p.slot === 'bottom');
-  if (stat && Array.isArray(stat.items) && stat.items.length > 0) {
+  if (
+    isModuleEnabled(modules, 'bottom') &&
+    stat &&
+    Array.isArray(stat.items) &&
+    stat.items.length > 0
+  ) {
     nodes.push(
       node({
         id: 'ai-stat',
         type: ComponentType.STAT_BLOCK,
         name: '园区总览',
-        x: 600,
-        y: 876,
-        w: 720,
-        h: 148,
+        x: 460,
+        y: 980,
+        w: 1000,
+        h: 80,
         z: 12,
-        props: { items: stat.items },
+        props: { items: stat.items, compact: true },
       }),
     );
   }
 
-  return nodes;
+  return applyLayoutSkeleton(nodes, W, H);
 }

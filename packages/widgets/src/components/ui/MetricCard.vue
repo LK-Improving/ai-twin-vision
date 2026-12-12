@@ -3,9 +3,26 @@ import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue';
 
 const props = defineProps<{
   config?: Record<string, unknown>;
+  data?: unknown;
 }>();
 
-const c = computed(() => props.config ?? {});
+const runtimeValue = computed(() => {
+  const raw = props.data;
+  return raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : typeof raw === 'string' || typeof raw === 'number'
+      ? { value: raw }
+      : {};
+});
+const c = computed(() => ({
+  ...props.config,
+  ...Object.fromEntries(
+    ['title', 'value', 'unit', 'trend'].flatMap((key) => {
+      const value = runtimeValue.value[key];
+      return typeof value === 'string' || typeof value === 'number' ? [[key, value]] : [];
+    }),
+  ),
+}));
 const title = computed(() => (c.value.title as string) ?? '指标');
 const value = computed(() => {
   const v = c.value.value;
@@ -45,6 +62,8 @@ onMounted(() => animateTo(value.value));
 watch(value, (v) => animateTo(v));
 onBeforeUnmount(() => cancelAnimationFrame(raf));
 const displayText = computed(() => {
+  const raw = c.value.value;
+  if (typeof raw === 'string' && raw.trim() && !Number.isFinite(Number(raw))) return raw;
   const isInt = Number.isInteger(value.value);
   return isInt ? String(Math.round(display.value)) : display.value.toFixed(1);
 });

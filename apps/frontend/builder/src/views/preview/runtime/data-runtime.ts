@@ -5,9 +5,15 @@
  * 1. 静态数据 staticData —— 直接返回，不发起请求。
  * 2. 数据源 dataSourceId —— 轮询平台代理接口 /data-sources/:id/query。
  * 3. IoT 设备 deviceId + propertyCode —— 实时通道优先（/socket.io 推送），
- *    未连接或重连失败时自动降级为轮询 /devices/:id/properties/:code/latest。
+ *    未连接或重连失败时自动降级为轮询 /devices/:id/properties/latest?propertyCode=… 。
  */
-import type { DataBinding, WidgetNode } from '@dt/shared-types';
+import { resolveDataBindingMode, type DataBinding, type WidgetNode } from '@dt/shared-types';
+import {
+  aggregateTelemetry,
+  getComputeClient,
+  type TelemetryAggregate,
+  type TelemetrySample,
+} from '@dt/data-processor';
 import { getScriptSandbox, type ScriptSandbox } from '@/sandbox';
 import { resolveField } from './event-runtime';
 
@@ -39,28 +45,57 @@ export interface DataRuntimeOptions {
   onChange?: (nodeId: string, data: unknown) => void;
   /** 异常回调 */
   onError?: (nodeId: string, error: Error) => void;
+  onErrorCleared?: (nodeId: string) => void;
+  /** 场景级全局变量只读快照（注入 script 模式的 ctx.vars） */
+  getVars?: () => Record<string, unknown>;
 }
 
 /** 节点运行时数据挂载点，组件通过 props.__data 读取 */
 export const DATA_KEY = '__data';
 
+interface DeviceBinding {
+  node: WidgetNode;
+  binding: DataBinding;
+  deviceId: string;
+  revision: number;
+  pushedRevision: number;
+  appliedRevision: number;
+}
+
+interface PendingPush {
+  target: DeviceBinding;
+  value: unknown;
+  propertyCode: string;
+  revision: number;
+}
+
 export class DataRuntime {
   private opts: DataRuntimeOptions;
   private timers = new Map<string, number>();
+  private scriptJobs = new Map<
+    string,
+    { abort: AbortController; running: boolean; pending: boolean; prev?: unknown }
+  >();
+
+  /** 脚本成功后恢复节点状态，即使结果没有变化。 */
+  private clearError(nodeId: string): void {
+    this.opts.onErrorCleared?.(nodeId);
+  }
   /** 节点 id → 最近一次数据，避免无变化时重复触发 */
   private lastData = new Map<string, string>();
   /** 实时通道（PreviewView 通过 attachRealtime 注入） */
   private realtime: RealtimeChannel | null = null;
   private realtimeUnsubs: Array<() => void> = [];
-  /** 绑定 IoT 设备的节点：nodeId → node（用于推送分发与轮询/推送模式切换） */
-  private deviceNodes = new Map<string, WidgetNode>();
-  /** 设备 ID → 绑定该设备的节点集合（O(1) 推送路由索引，避免高频推送全表扫描） */
-  private deviceIndex = new Map<string, Set<WidgetNode>>();
-  /** 已订阅的设备集合，用于增量订阅与释放 */
+  private deviceNodes = new Map<string, DeviceBinding>();
+  /** 按设备索引绑定，推送时只遍历对应设备的节点。 */
+  private deviceIndex = new Map<string, Set<DeviceBinding>>();
   private subscribedDevices = new Set<string>();
-  /** 高频推送合批缓冲：nodeId → 待刷新的最新负载，同一窗口内合并为一次写入 */
-  private pushBuffer = new Map<string, { node: WidgetNode; value: unknown }>();
+  /** 每个入站样本只统计一次，每个节点只保留最新的组件负载。 */
+  private pushSamples: TelemetrySample[] = [];
+  private pushBuffer = new Map<string, PendingPush>();
   private pushFlushTimer: number | null = null;
+  private flushingPushes = false;
+  private realtimeEpoch = 0;
   private readonly pushFlushIntervalMs = 120;
   private disposed = false;
 
@@ -79,81 +114,77 @@ export class DataRuntime {
     this.detachRealtime();
     this.realtime = channel;
     this.realtimeUnsubs = [
-      channel.onTelemetry((msg) => {
-        void this.handleTelemetry(msg);
-      }),
+      channel.onTelemetry((msg) => this.handleTelemetry(msg)),
       channel.onConnection((connected) => this.onRealtimeState(connected)),
     ];
 
-    // 补订阅运行中已绑定的设备
-    if (this.deviceNodes.size > 0) {
-      channel.subscribeDevices([...this.collectBoundDevices()]);
-    }
-    // 已在推送模式的节点补拉一次（可能错过断线期间的数据）
-    if (channel.connected) {
-      this.deviceNodes.forEach((n) => void this.refresh(n));
-    }
+    // 既有轮询绑定切换到在线通道时，沿用重连的停轮询、订阅与补拉流程。
+    if (channel.connected) this.onRealtimeState(true);
+    else if (this.deviceNodes.size > 0) channel.subscribeDevices(this.collectBoundDevices());
   }
 
   detachRealtime(): void {
     this.realtimeUnsubs.forEach((un) => un());
     this.realtimeUnsubs = [];
     this.realtime = null;
+    this.invalidatePushes();
   }
 
-  /** 遥测入口：多点推送串行分发，保证转换脚本的执行顺序与数据到达顺序一致 */
-  private async handleTelemetry(msg: {
+  /** 同一条实时消息的点位连续入队，保持服务端给出的顺序。 */
+  private handleTelemetry(msg: {
     deviceId: string;
-    propertyCode?: string;
     points?: Array<{ propertyCode: string; value: number; timestamp: string }>;
-  }): Promise<void> {
-    const points = msg.points ?? [];
-    if (points.length > 0) {
-      for (const p of points) {
-        await this.dispatchPush({ deviceId: msg.deviceId, propertyCode: p.propertyCode, value: p });
+  }): void {
+    if (msg.points?.length) {
+      for (const point of msg.points) {
+        this.queuePush(msg.deviceId, point.propertyCode, point, point.value, point.timestamp);
       }
       return;
     }
     // 无点位明细（如仅状态变化）：按设备维度重新拉取最新值
-    this.opts.nodes.forEach((node) => {
-      if (node.dataBinding?.deviceId === msg.deviceId) void this.refresh(node);
-    });
+    this.deviceIndex.get(msg.deviceId)?.forEach(({ node }) => void this.refresh(node));
   }
 
   /** 推送通道断开 → 全部设备节点回退轮询；恢复 → 停轮询、重订阅、立即拉取 */
   private onRealtimeState(connected: boolean): void {
+    this.invalidatePushes();
     if (this.deviceNodes.size === 0) return;
     if (connected) {
-      this.realtime?.subscribeDevices([...this.collectBoundDevices()]);
-      this.deviceNodes.forEach((n) => {
-        this.stopTimer(n.id);
-        void this.refresh(n);
+      this.realtime?.subscribeDevices(this.collectBoundDevices());
+      this.deviceNodes.forEach(({ node }) => {
+        this.stopTimer(node.id);
+        void this.refresh(node);
       });
     } else {
-      this.deviceNodes.forEach((n) => this.startPolling(n));
+      this.deviceNodes.forEach(({ node }) => {
+        this.stopTimer(node.id);
+        this.startPolling(node);
+      });
     }
   }
 
-  /** 汇总当前绑定且已订阅的设备（未订阅的过滤掉） */
   private collectBoundDevices(): string[] {
-    const ids = new Set<string>();
-    this.deviceNodes.forEach((n) => {
-      const id = n.dataBinding?.deviceId;
-      if (id && this.subscribedDevices.has(id)) ids.add(id);
-    });
-    return [...ids];
+    return [...this.subscribedDevices];
   }
 
   /** 绑定节点 → 维护设备订阅表与 O(1) 索引 */
   private trackDeviceNode(node: WidgetNode, binding: DataBinding): void {
     if (!binding.deviceId) return;
-    this.deviceNodes.set(node.id, node);
+    const target: DeviceBinding = {
+      node,
+      binding,
+      deviceId: binding.deviceId,
+      revision: 0,
+      pushedRevision: 0,
+      appliedRevision: 0,
+    };
+    this.deviceNodes.set(node.id, target);
     let set = this.deviceIndex.get(binding.deviceId);
     if (!set) {
       set = new Set();
       this.deviceIndex.set(binding.deviceId, set);
     }
-    set.add(node);
+    set.add(target);
     if (!this.subscribedDevices.has(binding.deviceId)) {
       this.subscribedDevices.add(binding.deviceId);
       this.realtime?.subscribeDevices([binding.deviceId]);
@@ -162,15 +193,15 @@ export class DataRuntime {
 
   /** 释放节点 → 若无其他节点绑定该设备则取消订阅 */
   private untrackDeviceNode(nodeId: string): void {
-    const node = this.deviceNodes.get(nodeId);
-    if (!node) return;
-    const deviceId = node.dataBinding?.deviceId;
+    const target = this.deviceNodes.get(nodeId);
+    if (!target) return;
+    const { deviceId, node } = target;
     this.deviceNodes.delete(nodeId);
     this.pushBuffer.delete(nodeId);
-    if (!deviceId) return;
+    if (Object.hasOwn(node.props, '__telemetry')) delete node.props.__telemetry;
     const set = this.deviceIndex.get(deviceId);
     if (set) {
-      set.delete(node);
+      set.delete(target);
       if (set.size === 0) this.deviceIndex.delete(deviceId);
     }
     if (!this.deviceIndex.has(deviceId)) {
@@ -181,18 +212,29 @@ export class DataRuntime {
 
   /** 为单个节点启动数据刷新（IoT 绑定优先走推送，否则按 refreshInterval 轮询，默认 5s） */
   bind(node: WidgetNode): void {
-    const binding = node.dataBinding;
-    if (!binding) return;
     this.stop(node.id);
-
-    // 静态数据：立即注入一次即可（同样经字段映射与转换脚本，与编辑器预览行为一致）
-    if (binding.staticData !== undefined && !binding.dataSourceId && !binding.deviceId) {
+    const binding = node.dataBinding;
+    if (!binding || this.disposed) return;
+    const mode = resolveDataBindingMode(binding);
+    if (mode === 'script') {
+      const interval = binding.refreshInterval ?? 0;
+      void this.refresh(node);
+      if (Number.isFinite(interval) && interval > 0) {
+        this.startPolling(node, Math.min(2_147_483_647, Math.max(200, interval)));
+      }
+      return;
+    }
+    if (
+      mode === 'static' ||
+      (mode === 'device' && !binding.deviceId) ||
+      (mode === 'dataSource' && !binding.dataSourceId)
+    ) {
       void this.refresh(node);
       return;
     }
 
     // IoT 设备绑定：登记到推送订阅表；通道在线时改为推送驱动（仅拉一次初始值）
-    if (binding.deviceId) {
+    if (mode === 'device') {
       this.trackDeviceNode(node, binding);
       if (this.realtime?.connected) {
         void this.refresh(node);
@@ -230,27 +272,108 @@ export class DataRuntime {
   }
 
   /** 手动刷新单个节点 */
-  async refresh(node: WidgetNode): Promise<void> {
+  async refresh(node: WidgetNode, opts?: { queueIfRunning?: boolean }): Promise<void> {
     const binding = node.dataBinding;
-    if (!binding) return;
+    if (!binding || this.disposed) return;
+    const mode = resolveDataBindingMode(binding);
+    if (mode === 'script') {
+      await this.refreshScript(node, binding, opts?.queueIfRunning === true);
+      return;
+    }
+    const target = this.deviceNodes.get(node.id);
+    const epoch = this.realtimeEpoch;
+    const revision = target ? ++target.revision : 0;
+    const isCurrent = () =>
+      !this.disposed &&
+      (!target ||
+        (this.deviceNodes.get(node.id) === target &&
+          node.dataBinding === binding &&
+          this.realtimeEpoch === epoch &&
+          revision > target.appliedRevision &&
+          revision > target.pushedRevision));
     try {
       let raw: unknown;
-      if (binding.dataSourceId) {
-        raw = await this.opts.request(`/data-sources/${binding.dataSourceId}/query`, 'POST', {
-          // 供后端按映射裁剪返回字段，未实现时返回全量亦可
-          fieldMap: binding.fieldMap ?? {},
-        });
-      } else if (binding.deviceId) {
-        const seg = binding.propertyCode ? `/${binding.propertyCode}` : '';
-        raw = await this.opts.request(`/devices/${binding.deviceId}/properties${seg}/latest`);
+      if (mode === 'dataSource') {
+        if (!binding.dataSourceId) throw new Error('请选择数据源');
+        raw = await this.opts.request(
+          `/data-sources/${encodeURIComponent(binding.dataSourceId)}/query`,
+          'POST',
+          {
+            // 供后端按映射裁剪返回字段，未实现时返回全量亦可
+            fieldMap: binding.fieldMap ?? {},
+          },
+        );
+      } else if (mode === 'device') {
+        if (!binding.deviceId) throw new Error('请输入设备 ID');
+        const query = binding.propertyCode
+          ? `?${new URLSearchParams({ propertyCode: binding.propertyCode })}`
+          : '';
+        raw = await this.opts.request(
+          `/devices/${encodeURIComponent(binding.deviceId)}/properties/latest${query}`,
+        );
       } else {
         raw = binding.staticData;
       }
+      if (!isCurrent()) return;
       const mapped = this.mapFields(raw, binding);
-      const transformed = await this.runTransform(mapped, binding);
-      this.applyData(node, transformed);
+      const transformed = await this.runTransform(mapped, binding, node.id, isCurrent);
+      if (isCurrent()) {
+        if (target) target.appliedRevision = revision;
+        this.applyData(node, transformed);
+      }
+    } catch (error) {
+      if (isCurrent()) this.reportError(node.id, error);
+    }
+  }
+
+  private async refreshScript(
+    node: WidgetNode,
+    binding: DataBinding,
+    queueIfRunning = false,
+  ): Promise<void> {
+    let job = this.scriptJobs.get(node.id);
+    if (!job) {
+      job = { abort: new AbortController(), running: false, pending: false };
+      this.scriptJobs.set(node.id, job);
+    }
+    if (job.running) {
+      // 变量变更触发的刷新在运行中标记待补跑，避免连续设变量或快切标签丢失最新状态；
+      // 周期定时器触发仍直接跳过，防止堆积。
+      if (queueIfRunning) job.pending = true;
+      return;
+    }
+    const { signal } = job.abort;
+    job.running = true;
+    try {
+      const res = this.opts.getVars
+        ? await this.sandbox.runDataScript(
+            binding.script ?? '',
+            job.prev,
+            signal,
+            this.opts.getVars(),
+          )
+        : await this.sandbox.runDataScript(binding.script ?? '', job.prev, signal);
+      if (signal.aborted) return;
+      if (!res.ok) throw new Error(res.error ?? '脚本执行失败');
+      if (res.value === undefined) throw new Error('脚本必须通过 return 返回数据');
+      const data = this.mapFields(res.value, binding);
+      job.prev = res.value;
+      this.clearError(node.id);
+      this.applyData(node, data);
     } catch (e) {
-      this.opts.onError?.(node.id, e instanceof Error ? e : new Error(String(e)));
+      if (!signal.aborted)
+        this.opts.onError?.(node.id, e instanceof Error ? e : new Error(String(e)));
+    } finally {
+      job.running = false;
+      if (
+        !signal.aborted &&
+        !this.disposed &&
+        job.pending &&
+        this.scriptJobs.get(node.id) === job
+      ) {
+        job.pending = false;
+        void this.refreshScript(node, binding, false);
+      }
     }
   }
 
@@ -270,26 +393,40 @@ export class DataRuntime {
    * 安全边界：脚本在 Worker 沙箱内执行，无 window/document/fetch，超时自动中断；
    * 执行失败则回退原始数据并通过 onError 上报，不让一个坏脚本卡死整张屏。
    */
-  private async runTransform(data: unknown, binding: DataBinding): Promise<unknown> {
+  private async runTransform(
+    data: unknown,
+    binding: DataBinding,
+    nodeId: string,
+    isCurrent: () => boolean,
+  ): Promise<unknown> {
     const script = binding.transformScript;
     if (!script || !script.trim()) return data;
     const res = await this.sandbox.runTransform(script, data);
     if (!res.ok) {
-      const error = new Error(res.error ?? '转换脚本执行失败');
-      console.warn('[data-runtime] 转换脚本执行失败，回退原始数据', res.error);
-      this.opts.onError?.('__transform', error);
+      if (isCurrent()) {
+        console.warn('[data-runtime] 转换脚本执行失败，回退原始数据', res.error);
+        this.reportError(nodeId, new Error(res.error ?? '转换脚本执行失败'));
+      }
       return data;
     }
     return res.value === undefined ? data : res.value;
   }
 
-  /** 写入节点并通知变更；数据内容未变化时跳过回调 */
-  private applyData(node: WidgetNode, data: unknown): void {
+  private reportError(nodeId: string, error: unknown): void {
+    this.opts.onError?.(nodeId, error instanceof Error ? error : new Error(String(error)));
+  }
+
+  /** 最新值和统计一起写入，只有组件数据变化才触发原有事件。 */
+  private applyData(node: WidgetNode, data: unknown, telemetry?: TelemetryAggregate): void {
     const serialized = JSON.stringify(data ?? null);
-    if (this.lastData.get(node.id) === serialized) return;
+    const changed = this.lastData.get(node.id) !== serialized;
+    if (!changed && !telemetry && !Object.hasOwn(node.props, '__telemetry')) return;
+    const props: WidgetNode['props'] = { ...node.props, [DATA_KEY]: data };
+    if (telemetry) props.__telemetry = telemetry;
+    else delete props.__telemetry;
     this.lastData.set(node.id, serialized);
-    node.props = { ...node.props, [DATA_KEY]: data };
-    this.opts.onChange?.(node.id, data);
+    node.props = props;
+    if (changed) this.opts.onChange?.(node.id, data);
   }
 
   /**
@@ -302,58 +439,125 @@ export class DataRuntime {
     propertyCode?: string;
     value: unknown;
   }): Promise<void> {
-    if (this.disposed) return;
-    const bound = this.deviceIndex.get(msg.deviceId);
-    if (!bound || bound.size === 0) return;
+    this.queuePush(msg.deviceId, msg.propertyCode, msg.value, msg.value);
+  }
 
+  private queuePush(
+    deviceId: string,
+    propertyCode: string | undefined,
+    value: unknown,
+    sampleValue: unknown,
+    timestamp?: string,
+  ): void {
+    const bound = this.deviceIndex.get(deviceId);
+    if (this.disposed || !bound) return;
+    const code = propertyCode || 'value';
     let queued = false;
-    for (const node of bound) {
-      const b = node.dataBinding;
-      if (!b) continue;
-      if (b.propertyCode && msg.propertyCode && b.propertyCode !== msg.propertyCode) continue;
-      this.pushBuffer.set(node.id, { node, value: msg.value });
+    for (const target of bound) {
+      const { node, binding } = target;
+      if (node.dataBinding !== binding) continue;
+      if (binding.propertyCode && propertyCode && binding.propertyCode !== propertyCode) continue;
+      const revision = ++target.revision;
+      target.pushedRevision = revision;
+      this.pushBuffer.set(node.id, { target, value, propertyCode: code, revision });
       queued = true;
     }
+    if (!queued) return;
+    if (typeof sampleValue === 'number') {
+      this.pushSamples.push({ deviceId, propertyCode: code, value: sampleValue, timestamp });
+    }
+    this.schedulePushFlush();
+  }
 
-    if (queued && this.pushFlushTimer === null) {
-      this.pushFlushTimer = window.setTimeout(() => {
-        this.pushFlushTimer = null;
-        void this.flushPushBuffer();
-      }, this.pushFlushIntervalMs);
+  private schedulePushFlush(): void {
+    if (this.disposed || this.flushingPushes || this.pushFlushTimer !== null) return;
+    if (this.pushBuffer.size === 0) return;
+    this.pushFlushTimer = window.setTimeout(() => {
+      this.pushFlushTimer = null;
+      void this.flushPushBuffer();
+    }, this.pushFlushIntervalMs);
+  }
+
+  private invalidatePushes(): void {
+    this.realtimeEpoch += 1;
+    this.pushBuffer.clear();
+    this.pushSamples = [];
+    if (this.pushFlushTimer !== null) window.clearTimeout(this.pushFlushTimer);
+    this.pushFlushTimer = null;
+  }
+
+  private async flushPushBuffer(): Promise<void> {
+    const batch = [...this.pushBuffer.values()];
+    const samples = this.pushSamples;
+    const epoch = this.realtimeEpoch;
+    this.pushBuffer.clear();
+    this.pushSamples = [];
+    this.flushingPushes = true;
+    try {
+      let aggregates: TelemetryAggregate[] = [];
+      if (samples.length) {
+        try {
+          aggregates = await getComputeClient().aggregate(samples);
+        } catch {
+          if (this.realtimeEpoch === epoch) aggregates = aggregateTelemetry(samples);
+        }
+      }
+      const stats = new Map(
+        aggregates.map((row) => [`${row.deviceId}\u0000${row.propertyCode}`, row]),
+      );
+      for (const { target, value, propertyCode, revision } of batch) {
+        if (this.disposed || this.realtimeEpoch !== epoch) return;
+        const { node, binding, deviceId } = target;
+        const isCurrent = () =>
+          !this.disposed &&
+          this.realtimeEpoch === epoch &&
+          this.deviceNodes.get(node.id) === target &&
+          node.dataBinding === binding &&
+          revision > target.appliedRevision;
+        if (!isCurrent()) continue;
+        try {
+          const mapped = this.mapFields(value, binding);
+          const transformed = await this.runTransform(mapped, binding, node.id, isCurrent);
+          if (!isCurrent()) continue;
+          target.appliedRevision = revision;
+          this.applyData(node, transformed, stats.get(`${deviceId}\u0000${propertyCode}`));
+        } catch (error) {
+          if (isCurrent()) this.reportError(node.id, error);
+        }
+      }
+    } finally {
+      this.flushingPushes = false;
+      this.schedulePushFlush();
     }
   }
 
-  /** 将合批窗口内的最新推送值批量写入节点 */
-  private async flushPushBuffer(): Promise<void> {
-    if (this.disposed || this.pushBuffer.size === 0) return;
-    const batch = Array.from(this.pushBuffer.values());
-    this.pushBuffer.clear();
-    for (const { node, value } of batch) {
-      if (this.disposed || !node.dataBinding) return;
-      const mapped = this.mapFields(value, node.dataBinding);
-      const transformed = await this.runTransform(mapped, node.dataBinding);
-      if (this.disposed) return;
-      this.applyData(node, transformed);
-    }
+  /** 全局变量变更时，主动触发所有 script 模式节点重新求值（若执行中则排队补跑一次最新快照） */
+  refreshScripts(): void {
+    if (this.disposed) return;
+    this.opts.nodes.forEach((node) => {
+      if (node.dataBinding && resolveDataBindingMode(node.dataBinding) === 'script') {
+        void this.refresh(node, { queueIfRunning: true });
+      }
+    });
   }
 
   /** 停止某节点的数据刷新并解除设备订阅 */
   stop(nodeId: string): void {
     this.stopTimer(nodeId);
+    this.scriptJobs.get(nodeId)?.abort.abort();
+    this.scriptJobs.delete(nodeId);
+    this.lastData.delete(nodeId);
     this.untrackDeviceNode(nodeId);
   }
 
   /** 释放全部定时器、取消设备订阅与缓存 */
   dispose(): void {
     this.disposed = true;
-    if (this.pushFlushTimer !== null) {
-      window.clearTimeout(this.pushFlushTimer);
-      this.pushFlushTimer = null;
-    }
-    this.pushBuffer.clear();
     this.timers.forEach((t) => window.clearInterval(t));
     this.timers.clear();
     this.lastData.clear();
+    this.scriptJobs.forEach((job) => job.abort.abort());
+    this.scriptJobs.clear();
     // 退出场景前先取消服务端设备订阅，避免后台持续接收无主遥测
     if (this.subscribedDevices.size > 0) {
       this.realtime?.unsubscribeDevices([...this.subscribedDevices]);

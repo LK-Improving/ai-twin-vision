@@ -6,13 +6,14 @@
  * 脚本安全校验仍由宿主（@dt/data-processor 的静态守卫）负责，避免两处各判一次。
  */
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { EditorState, type Extension } from '@codemirror/state';
+import { EditorState, Transaction, type Extension } from '@codemirror/state';
 import {
   EditorView,
   keymap,
   lineNumbers,
   highlightActiveLine,
   drawSelection,
+  placeholder as cmPlaceholder,
 } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import {
@@ -32,8 +33,10 @@ const props = withDefaults(
     readOnly?: boolean;
     /** 编辑器高度，支持任意 CSS 长度 */
     height?: string;
+    /** 无障碍标签（写入 .cm-content 的 aria-label） */
+    ariaLabel?: string;
   }>(),
-  { language: 'javascript', placeholder: '', readOnly: false, height: '320px' },
+  { language: 'javascript', placeholder: '', readOnly: false, height: '320px', ariaLabel: '' },
 );
 
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>();
@@ -55,10 +58,18 @@ const darkTheme = EditorView.theme({
   '.cm-activeLine': { backgroundColor: 'rgba(124,196,255,.06)' },
   '.cm-activeLineGutter': { backgroundColor: 'rgba(124,196,255,.10)' },
   '.cm-selectionBackground, ::selection': { backgroundColor: 'rgba(25,113,194,.35)' },
+  '.cm-placeholder': { color: '#64748b' },
   '&.cm-focused': { outline: 'none' },
 });
 
 function buildExtensions(): Extension[] {
+  const attrs: Record<string, string> = {};
+  if (props.ariaLabel) attrs['aria-label'] = props.ariaLabel;
+  // jsdom 缺少 Range.prototype.getClientRects，仅在真实浏览器布局环境下启用 CodeMirror placeholder
+  const canRenderPlaceholder =
+    Boolean(props.placeholder) &&
+    typeof Range !== 'undefined' &&
+    typeof Range.prototype.getClientRects === 'function';
   return [
     lineNumbers(),
     highlightActiveLine(),
@@ -70,6 +81,8 @@ function buildExtensions(): Extension[] {
     keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
     EditorView.lineWrapping,
     darkTheme,
+    ...(canRenderPlaceholder ? [cmPlaceholder(props.placeholder)] : []),
+    ...(Object.keys(attrs).length > 0 ? [EditorView.contentAttributes.of(attrs)] : []),
     EditorView.editable.of(!props.readOnly),
     EditorState.readOnly.of(props.readOnly),
     ...(props.language === 'javascript' ? [javascript({ jsx: false })] : []),
@@ -99,7 +112,11 @@ watch(
   (value) => {
     const next = value ?? '';
     if (!view || view.state.doc.toString() === next) return;
-    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: next } });
+    // 外部同步不记入编辑历史，避免切换节点或插入模板后 Ctrl+Z 串回旧内容
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: next },
+      annotations: Transaction.addToHistory.of(false),
+    });
   },
 );
 

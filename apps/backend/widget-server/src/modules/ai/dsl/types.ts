@@ -140,6 +140,83 @@ export interface SiteSpec {
   orientation?: string;
 }
 
+/** 模型仅能提供这些样式值，绝不接收 CSS、props、事件、URL 或脚本。 */
+export interface VisualStyle {
+  background?: string;
+  color?: string;
+  borderColor?: string;
+  fontSize?: number;
+  align?: 'left' | 'center' | 'right';
+  bold?: boolean;
+  glow?: boolean;
+}
+
+export interface VisualCanvas {
+  width: number;
+  height: number;
+  background: string;
+  foreground: string;
+  accent: string;
+}
+
+interface VisualWidgetBase {
+  title: string;
+  /** 像素坐标；子节点相对面板左上角（含 34px 标题栏），不是相对 body。 */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  z?: number;
+  style?: VisualStyle;
+}
+
+type ChartData = Array<{ name: string; value: number }>;
+export type VisualWidget = VisualWidgetBase &
+  (
+    | { type: 'PANEL'; tabs?: string[]; children: VisualWidget[] }
+    | { type: 'TOP_BAR'; subtitle?: string; tabs: string[]; activeIndex?: number }
+    | { type: 'NAV_TABS'; tabs: string[]; activeIndex?: number }
+    | { type: 'TEXT'; text: string }
+    | { type: 'BACKGROUND_REGION' }
+    | { type: 'METRIC_CARD'; value: number; unit?: string; trend?: number; compact?: boolean }
+    | {
+        type: 'CHART_LINE';
+        data: ChartData;
+        colors?: string[];
+        legend?: boolean;
+        smooth?: boolean;
+        area?: boolean;
+      }
+    | {
+        type: 'CHART_BAR';
+        data: ChartData;
+        colors?: string[];
+        legend?: boolean;
+        horizontal?: boolean;
+      }
+    | {
+        type: 'CHART_PIE';
+        data: ChartData;
+        colors?: string[];
+        legend?: boolean;
+        doughnut?: boolean;
+      }
+    | { type: 'CHART_GAUGE'; value: number; max: number; unit?: string }
+    | {
+        type: 'TABLE';
+        columns: Array<{ key: string; label: string }>;
+        rows: Array<Record<string, string | number> | Array<string | number>>;
+      }
+    | { type: 'ALERT_LIST'; alerts: PanelAlert[] }
+    | { type: 'STAT_BLOCK'; items: PanelMetric[] }
+  );
+
+export interface VisualPlan {
+  title: string;
+  canvas: VisualCanvas;
+  widgets: VisualWidget[];
+}
+
 /** 对话式生成的场景描述（规划器产出，生成器消费） */
 export interface SceneDsl {
   version: string;
@@ -152,6 +229,8 @@ export interface SceneDsl {
   pois: PoiSpec[];
   dynamics?: DynamicsSpec;
   panels: PanelSpec[];
+  /** 仅参考图路径使用：独立、有界、已校验的视觉布局，不走 panels 固定槽位。 */
+  visual?: VisualPlan;
 }
 
 /** 生成器返回的单个建筑语义信息（供 POI 定位 / 审计） */

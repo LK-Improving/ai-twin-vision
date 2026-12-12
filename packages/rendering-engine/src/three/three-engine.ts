@@ -3,12 +3,16 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutlinePass } from 'three/examples/jsm/postprocessing/OutlinePass.js';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { ThreeConfig } from '@dt/shared-types';
 import { EffectFactory } from './effects';
+import { placeCameraForFocus } from './framing';
 
 export interface ThreeEngineOptions {
   container: HTMLElement;
   config: ThreeConfig;
+  /** 无 Cesium 时启用 ENU Z-up OrbitControls、地面网格和补光 */
+  standalone?: boolean;
 }
 
 /** 色调映射枚举 → THREE 常量 */
@@ -50,6 +54,10 @@ export class ThreeEngine {
   private outlinePass?: OutlinePass;
   private ambient?: THREE.AmbientLight;
   private dirLight?: THREE.DirectionalLight;
+  private fillLight?: THREE.DirectionalLight;
+  private grid?: THREE.GridHelper;
+  private controls?: OrbitControls;
+  private readonly standalone: boolean;
 
   /** 告警/环境特效工厂 */
   readonly effects: EffectFactory;
@@ -58,6 +66,7 @@ export class ThreeEngine {
   constructor(opts: ThreeEngineOptions) {
     this.container = opts.container;
     this.config = opts.config;
+    this.standalone = !!opts.standalone;
     this.pixelRatioLimit = opts.config.renderer?.pixelRatioLimit ?? 2;
     // 近裁剪面很小、远裁剪面很大，以覆盖 ENU 局部空间（米）
     this.camera = new THREE.PerspectiveCamera(60, 1, 0.1, 200000);
@@ -65,6 +74,7 @@ export class ThreeEngine {
     this.initRenderer();
     this.applyEnvironment();
     this.initPostProcessing();
+    if (this.standalone) this.enableStandalone();
   }
 
   private initRenderer(): void {
@@ -91,6 +101,54 @@ export class ThreeEngine {
     canvas.style.pointerEvents = 'none';
     this.container.appendChild(canvas);
     this.resize();
+  }
+
+  /** 纯三维：Z 轴朝天，轨道控制器、XY 地面网格、补光。相机先离开原点，避免首屏裁在模型内部。 */
+  private enableStandalone(): void {
+    this.camera.up.set(0, 0, 1);
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.08;
+    this.controls.target.set(0, 0, 0);
+    this.renderer.domElement.style.pointerEvents = 'auto';
+    this.grid = new THREE.GridHelper(400, 40, 0x2f6f86, 0x1a3a48);
+    this.grid.rotation.x = Math.PI / 2;
+    this.grid.name = 'dt-ground-grid';
+    this.grid.userData.ignorePick = true;
+    this.scene.add(this.grid);
+    this.fillLight = new THREE.DirectionalLight(0xd5e2f5, 0.48);
+    this.fillLight.position.set(-42, -26, 36);
+    this.scene.add(this.fillLight);
+    if (this.dirLight) this.dirLight.position.set(36, 18, 80);
+    this.frameBox(new THREE.Vector3(0, 0, 0), 40);
+  }
+
+  get hasOrbit(): boolean {
+    return !!this.controls;
+  }
+
+  getOrbitTarget(): THREE.Vector3 {
+    return this.controls?.target.clone() ?? new THREE.Vector3();
+  }
+
+  /** 只移动相机和裁剪面。zUp 与当前模式一致。 */
+  frameBox(center: THREE.Vector3, radius: number): void {
+    placeCameraForFocus(this.camera, center, radius, { zUp: this.standalone });
+    if (this.controls) {
+      this.controls.target.copy(center);
+      this.controls.update();
+    }
+  }
+
+  setGridVisible(visible: boolean): void {
+    if (this.grid) this.grid.visible = visible;
+  }
+
+  /** 纯三维时关闭指针，把拖拽交还 2D 控件；融合模式始终不接管指针。 */
+  setPointerEnabled(enabled: boolean): void {
+    if (!this.standalone) return;
+    this.renderer.domElement.style.pointerEvents = enabled ? 'auto' : 'none';
+    if (this.controls) this.controls.enabled = enabled;
   }
 
   private applyEnvironment(): void {
@@ -156,6 +214,7 @@ export class ThreeEngine {
   /** 推进特效动画并渲染一帧（autoClear=false，手动清后渲染） */
   render(dt: number): void {
     this.effects.update(dt);
+    this.controls?.update();
     // 仅当存在生效的后处理需求（Bloom 开启或有 Outline 高亮目标）时走 EffectComposer；
     // 否则直出渲染，避免无意义的离屏多遍 Pass，并保持 renderer.info 的 drawCalls/triangles 统计准确。
     const needComposer = Boolean(
@@ -222,6 +281,20 @@ export class ThreeEngine {
     if (this.dirLight) {
       this.scene.remove(this.dirLight);
       this.dirLight = undefined;
+    }
+    if (this.fillLight) {
+      this.scene.remove(this.fillLight);
+      this.fillLight = undefined;
+    }
+    this.controls?.dispose();
+    this.controls = undefined;
+    if (this.grid) {
+      this.scene.remove(this.grid);
+      this.grid.geometry.dispose();
+      const gridMaterial = this.grid.material as THREE.Material | THREE.Material[];
+      if (Array.isArray(gridMaterial)) gridMaterial.forEach((material) => material.dispose());
+      else gridMaterial.dispose();
+      this.grid = undefined;
     }
     this.scene.clear();
     if (this.renderer) {

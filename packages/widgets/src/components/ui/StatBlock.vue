@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue';
 
-type Item = { value: number | string; label: string; icon?: string; color?: string };
+type Item = { value: number | string; label: string; unit?: string; icon?: string; color?: string };
 
 const props = defineProps<{
   config?: Record<string, unknown>;
@@ -46,7 +46,7 @@ function displayValue(it: Item, i: number): string | number {
 </script>
 
 <template>
-  <div class="dt-stat-block">
+  <div class="dt-stat-block" :class="{ 'dt-stat-block--compact': c.compact }">
     <div
       v-for="(it, i) in items"
       :key="it.label"
@@ -55,9 +55,10 @@ function displayValue(it: Item, i: number): string | number {
     >
       <div class="dt-stat-block__value" :style="{ color: it.color ?? '#00d8ff' }">
         {{ displayValue(it, i) }}
+        <span v-if="it.unit" class="dt-stat-block__unit">{{ it.unit }}</span>
       </div>
-      <div class="dt-stat-block__label">{{ it.label }}</div>
-      <div class="dt-stat-block__icon" :style="{ color: it.color ?? '#00d8ff' }">
+      <div class="dt-stat-block__label" :title="it.label">{{ it.label }}</div>
+      <div v-if="!c.compact" class="dt-stat-block__icon" :style="{ color: it.color ?? '#00d8ff' }">
         <svg
           viewBox="0 0 24 24"
           fill="none"
@@ -107,6 +108,32 @@ function displayValue(it: Item, i: number): string | number {
   letter-spacing: 2px;
   text-shadow: 0 0 14px currentColor;
   font-family: 'DIN Alternate', 'Bahnschrift', 'Arial Narrow', sans-serif;
+}
+.dt-stat-block__unit {
+  margin-left: 4px;
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-shadow: none;
+}
+.dt-stat-block--compact .dt-stat-block__item {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 100%;
+}
+.dt-stat-block--compact .dt-stat-block__value {
+  font-size: 24px;
+  line-height: 1;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+.dt-stat-block--compact .dt-stat-block__label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 14px;
 }
 .dt-stat-block__label {
   font-size: 13px;

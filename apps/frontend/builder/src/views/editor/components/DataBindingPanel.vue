@@ -3,20 +3,36 @@
  * 数据绑定面板：为选中的 2D 节点配置数据源 / 设备属性 / 静态数据、
  * 字段映射、刷新间隔与转换脚本，并提供「预览数据」能力。
  */
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { DataRuntime } from '@/views/preview/runtime/data-runtime';
+import { http } from '@/services/request';
 import { storeToRefs } from 'pinia';
 import { useEditorStore } from '@/stores/editor';
 import { getWidget } from '@dt/widgets';
-import type { DataBinding, WidgetNode } from '@dt/shared-types';
+import { CodeEditor } from '@dt/code-editor';
+import {
+  ComponentType,
+  resolveDataBindingMode,
+  type DataBinding,
+  type DataBindingMode,
+  type WidgetNode,
+} from '@dt/shared-types';
 import BaseSelect from '@/components/ui/BaseSelect.vue';
 import BaseInput from '@/components/ui/BaseInput.vue';
 import BaseTextarea from '@/components/ui/BaseTextarea.vue';
 import BaseNumberInput from '@/components/ui/BaseNumberInput.vue';
 import BaseButton from '@/components/ui/BaseButton.vue';
 import { useToast } from '@/composables/useToast';
-import { getScriptSandbox } from '@/sandbox';
+import BaseSwitch from '@/components/ui/BaseSwitch.vue';
 import { deepClone } from '@/views/editor/utils/object';
 import EmptyState from '@/components/ui/EmptyState.vue';
+
+const modeOptions: Array<{ value: DataBindingMode; label: string }> = [
+  { value: 'static', label: '静态 JSON' },
+  { value: 'script', label: 'JS 脚本' },
+  { value: 'dataSource', label: '远程数据源' },
+  { value: 'device', label: 'IoT 设备' },
+];
 
 const store = useEditorStore();
 const toast = useToast();
@@ -39,12 +55,22 @@ function emptyBinding(): DataBinding {
   return { fieldMap: {}, refreshInterval: 0 };
 }
 function reload(): void {
-  binding.value = deepClone(node.value?.dataBinding ?? emptyBinding());
+  const current = node.value;
+  binding.value = deepClone(current?.dataBinding ?? emptyBinding());
+  // 旧场景的图表数据保存在 props.data，首次编辑时才写入静态绑定。
+  if (
+    binding.value.staticData === undefined &&
+    resolveDataBindingMode(binding.value) === 'static' &&
+    dataFields.value.some((field) => field.key === 'data') &&
+    current?.props?.data !== undefined
+  ) {
+    binding.value.staticData = deepClone(current.props.data);
+  }
 }
 watch(
-  () => node.value?.id,
+  () => [node.value?.id, node.value?.dataBinding, node.value?.props?.data],
   () => reload(),
-  { immediate: true },
+  { immediate: true, deep: true },
 );
 
 function commit(): void {
@@ -53,24 +79,67 @@ function commit(): void {
 }
 
 const dsOptions = computed(() => dataSources.value.map((d) => ({ label: d.name, value: d.id })));
+const mode = computed(() => resolveDataBindingMode(binding.value));
+const canvasError = computed(() =>
+  node.value ? store.scriptCanvasErrors.get(node.value.id) : undefined,
+);
+
+function setMode(value: string | number | null): void {
+  const next = modeOptions.find((option) => option.value === value)?.value;
+  if (!next || next === mode.value) return;
+  binding.value.mode = next;
+  commit();
+}
+
+function insertTemplate(template: 'clock' | 'counter' | 'stateVar'): void {
+  const key = node.value?.type === ComponentType.METRIC_CARD ? 'value' : 'text';
+  if (template === 'clock') {
+    binding.value.script = `return { ${key}: formatDate(ctx.now, 'YYYY-MM-DD HH:mm:ss') };`;
+    binding.value.refreshInterval = 1000;
+  } else if (template === 'counter') {
+    binding.value.script = `return { ${key}: (ctx.prev?.${key} ?? 0) + 1 };`;
+    binding.value.refreshInterval = 1000;
+  } else {
+    const firstVar = Object.keys(store.resolvedStateVars)[0] ?? 'activePage';
+    binding.value.script = `return { ${key}: String(ctx.vars.${firstVar} ?? '默认') };`;
+    binding.value.refreshInterval = 0;
+  }
+  commit();
+}
 
 const staticText = ref('');
+const staticError = ref('');
+watch(
+  () => node.value?.id,
+  () => {
+    staticText.value = JSON.stringify(binding.value.staticData ?? {}, null, 2);
+    staticError.value = '';
+  },
+);
+const staticExample = computed(() => {
+  const field = dataFields.value.find((item) => item.key === 'data');
+  if (field?.type === 'array') return '[{"name":"一月","value":120},{"name":"二月","value":180}]';
+  if (field?.type === 'object') return '{"value":120,"trend":5}';
+  return '{}';
+});
 watch(
   () => binding.value.staticData,
   (v) => {
-    staticText.value = typeof v === 'string' ? v : JSON.stringify(v ?? {}, null, 2);
+    staticText.value = JSON.stringify(v ?? {}, null, 2);
+    staticError.value = '';
   },
   { immediate: true },
 );
 
 function onStaticInput(raw: string): void {
+  staticText.value = raw;
   try {
     binding.value.staticData = JSON.parse(raw);
+    staticError.value = '';
+    commit();
   } catch {
-    // 允许暂存为字符串，待用户修正；预览时给出提示
-    binding.value.staticData = raw;
+    staticError.value = 'JSON 格式无效，请修正后再预览；已保留上一次有效数据。';
   }
-  commit();
 }
 
 function setFieldMap(key: string, path: string): void {
@@ -80,35 +149,51 @@ function setFieldMap(key: string, path: string): void {
   commit();
 }
 
-// -------------------------------------------------------------- 预览数据
 const previewResult = ref('');
+const previewError = ref('');
 const previewing = ref(false);
+let trial: DataRuntime | undefined;
 
-/** 预览数据：与运行时跑同一个沙箱实现，消除「编辑器能跑、线上报错」的双标 */
+function clearTrial(): void {
+  trial?.dispose();
+  trial = undefined;
+  previewing.value = false;
+  previewResult.value = '';
+  previewError.value = '';
+}
+watch(() => [node.value?.id, binding.value], clearTrial, { deep: true });
+onBeforeUnmount(clearTrial);
+
 async function preview(): Promise<void> {
+  if (!node.value) return;
+  if (mode.value === 'static' && staticError.value) {
+    toast.error(staticError.value);
+    return;
+  }
+  clearTrial();
+  const sample: WidgetNode = { ...node.value, props: {}, dataBinding: deepClone(binding.value) };
+  let failure = '';
+  const runtime = new DataRuntime({
+    nodes: new Map([[sample.id, sample]]),
+    request: (url, method, body) => (method === 'POST' ? http.post(url, body) : http.get(url)),
+    getVars: () => store.resolvedStateVars,
+    onError: (_, error) => {
+      failure = error.message;
+    },
+  });
+  trial = runtime;
   previewing.value = true;
   try {
-    const raw = binding.value.staticData;
-    const script = binding.value.transformScript ?? '';
-    if (!script.trim()) {
-      previewResult.value = JSON.stringify(raw, null, 2);
-      toast.success('预览成功');
-      return;
-    }
-    const res = await getScriptSandbox().runTransform(script, raw);
-    if (res.logs.length > 0) console.info('[数据预览] 脚本日志', res.logs);
-    if (!res.ok) {
-      previewResult.value = '执行错误：' + res.error;
-      toast.error('预览执行失败');
-      return;
-    }
-    previewResult.value = JSON.stringify(res.value === undefined ? raw : res.value, null, 2);
-    toast.success('预览成功');
-  } catch (err) {
-    previewResult.value = '执行错误：' + (err as Error).message;
-    toast.error('预览执行失败');
+    await runtime.refresh(sample);
+    if (trial !== runtime) return;
+    previewError.value = failure;
+    if (!failure) previewResult.value = JSON.stringify(sample.props.__data ?? null, null, 2);
   } finally {
-    previewing.value = false;
+    runtime.dispose();
+    if (trial === runtime) {
+      trial = undefined;
+      previewing.value = false;
+    }
   }
 }
 </script>
@@ -121,6 +206,16 @@ async function preview(): Promise<void> {
       <div class="dp-section">
         <h4>数据来源</h4>
         <div class="dp-row">
+          <span>绑定模式</span>
+          <BaseSelect
+            :model-value="mode"
+            :options="modeOptions"
+            size="sm"
+            class="flex1"
+            @update:model-value="setMode"
+          />
+        </div>
+        <div v-if="mode === 'dataSource'" class="dp-row">
           <span>数据源</span>
           <BaseSelect
             :model-value="binding.dataSourceId ?? ''"
@@ -136,7 +231,7 @@ async function preview(): Promise<void> {
             "
           />
         </div>
-        <div class="dp-row" v-if="binding.dataSourceId">
+        <div class="dp-row" v-if="mode === 'device'">
           <span>设备属性</span>
           <BaseInput
             :model-value="binding.deviceId ?? ''"
@@ -151,7 +246,7 @@ async function preview(): Promise<void> {
             "
           />
         </div>
-        <div class="dp-row" v-if="binding.dataSourceId">
+        <div class="dp-row" v-if="mode === 'device'">
           <span>属性编码</span>
           <BaseInput
             :model-value="binding.propertyCode ?? ''"
@@ -168,9 +263,48 @@ async function preview(): Promise<void> {
         </div>
       </div>
 
-      <div class="dp-section">
-        <h4>静态数据（无数据源时使用）</h4>
+      <div v-if="mode === 'script'" class="dp-section">
+        <h4>JS 脚本</h4>
+        <div class="dp-row dp-tpl-row">
+          <BaseButton size="sm" @click="insertTemplate('clock')">实时时钟</BaseButton>
+          <BaseButton size="sm" @click="insertTemplate('counter')">递增计数</BaseButton>
+          <BaseButton size="sm" @click="insertTemplate('stateVar')">全局变量</BaseButton>
+        </div>
+        <CodeEditor
+          :key="`script-${node.id}`"
+          data-testid="data-script-editor"
+          aria-label="JS 脚本编辑器"
+          :model-value="binding.script ?? ''"
+          language="javascript"
+          height="156px"
+          placeholder="return { text: formatDate(ctx.now) };"
+          @update:model-value="
+            (v) => {
+              binding.script = v;
+              commit();
+            }
+          "
+        />
+        <p class="dp-example">
+          使用 return 返回数据。可用
+          ctx.now、ctx.prev、ctx.vars、formatDate；不支持网络或跨组件访问。
+        </p>
+        <label class="dp-row">
+          <BaseSwitch v-model="store.scriptCanvasEnabled" />
+          在编辑画布实时执行脚本（当前场景）
+        </label>
+        <p v-if="canvasError" class="dp-error" role="alert">画布：{{ canvasError }}</p>
+      </div>
+
+      <div v-if="mode === 'static'" class="dp-section">
+        <h4>静态数据</h4>
         <BaseTextarea :model-value="staticText" :rows="5" @update:model-value="onStaticInput" />
+        <p v-if="staticError" class="dp-error" role="alert">{{ staticError }}</p>
+        <p class="dp-example">
+          数据示例：
+          <code>{{ staticExample }}</code>
+        </p>
+        <p class="dp-example">图表字段名称可在组件属性中调整；配置字段映射时请填写数据字段路径。</p>
       </div>
 
       <div class="dp-section">
@@ -206,7 +340,7 @@ async function preview(): Promise<void> {
 
       <div class="dp-section">
         <h4>刷新与转换</h4>
-        <div class="dp-row">
+        <div v-if="mode !== 'static'" class="dp-row">
           <span>刷新间隔(ms)</span>
           <BaseNumberInput
             :model-value="binding.refreshInterval ?? 0"
@@ -220,17 +354,29 @@ async function preview(): Promise<void> {
               }
             "
           />
-          <span class="dp-tip">0 = 仅推送</span>
+          <span class="dp-tip">
+            {{
+              mode === 'script'
+                ? '0 = 执行一次；周期至少 200ms'
+                : mode === 'device'
+                  ? '0 = 仅推送'
+                  : '0 = 查询一次'
+            }}
+          </span>
         </div>
-        <div class="dp-row col">
+        <div v-if="mode !== 'script'" class="dp-row col">
           <span>转换脚本（沙箱执行，入参 data）</span>
-          <BaseTextarea
+          <CodeEditor
+            :key="`transform-${node.id}`"
+            data-testid="transform-script-editor"
+            aria-label="转换脚本编辑器"
             :model-value="binding.transformScript ?? ''"
-            :rows="4"
-            placeholder="return { list: data.items.map(i=>({...})) }"
+            language="javascript"
+            height="120px"
+            placeholder="return { list: data.items.map(i => ({ ...i })) };"
             @update:model-value="
-              (v: string | number | null) => {
-                binding.transformScript = String(v ?? '');
+              (v) => {
+                binding.transformScript = v;
                 commit();
               }
             "
@@ -239,6 +385,7 @@ async function preview(): Promise<void> {
         <BaseButton type="primary" size="sm" icon="play" :loading="previewing" @click="preview">
           预览数据
         </BaseButton>
+        <p v-if="previewError" class="dp-error" role="alert">执行错误：{{ previewError }}</p>
         <BaseTextarea
           v-if="previewResult"
           :model-value="previewResult"
@@ -280,12 +427,24 @@ async function preview(): Promise<void> {
   flex-direction: column;
   align-items: stretch;
 }
+.dp-tpl-row {
+  flex-wrap: wrap;
+}
 .dp-row > span:first-child {
   width: 84px;
   flex-shrink: 0;
 }
 .flex1 {
   flex: 1;
+}
+.dp-error {
+  color: #dc2626;
+  font-size: 12px;
+}
+.dp-example {
+  color: #64748b;
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 .dp-tip {
   font-size: 11px;

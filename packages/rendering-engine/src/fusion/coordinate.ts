@@ -1,6 +1,7 @@
 import * as Cesium from 'cesium';
 import * as THREE from 'three';
 import type { Cartographic } from '@dt/shared-types';
+import { getComputeClient, type GeoBatchItem } from '@dt/data-processor';
 
 /**
  * 双引擎坐标转换工具。
@@ -73,6 +74,21 @@ export class CoordinateTransform {
     const enu = CoordinateTransform.enuMatrixAt(anchor);
     return new THREE.Matrix3().setFromMatrix4(enu);
   }
+}
+
+/**
+ * 批量把局部 ENU 转到 WGS84。浏览器里由独立 Worker 计算，这里只做 Vector3 与纯数字的边界转换。
+ * 大批量不要逐点调用 localToWgs84，否则会为每个点各建一次 Cesium 矩阵。
+ */
+export function batchLocalToCartographic(
+  items: ReadonlyArray<{ id: string; local: THREE.Vector3 }>,
+  anchor: Cartographic,
+): Promise<Array<{ id: string; cartographic: Cartographic }>> {
+  const batch: GeoBatchItem[] = items.map((item) => ({
+    id: item.id,
+    local: { x: item.local.x, y: item.local.y, z: item.local.z },
+  }));
+  return getComputeClient().localToWgs84(batch, anchor);
 }
 
 /** 把 THREE.Vector3 转成 Cesium.Cartesian3（用于相机/实体定位） */

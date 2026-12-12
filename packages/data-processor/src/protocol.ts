@@ -12,6 +12,8 @@
 export type SandboxKind =
   /** 数据转换脚本：入参 data，返回值作为最终数据 */
   | 'transform'
+  /** 独立数据脚本：只接受纯数据上下文，无宿主能力 */
+  | 'dataScript'
   /** 条件表达式：单表达式求值，结果用于动作放行判定 */
   | 'expression'
   /** 事件脚本（RUN_SCRIPT）：可通过 ctx 调用受限能力 */
@@ -78,9 +80,13 @@ export type SandboxOutbound = SandboxExecuteResponse | CapabilityCallRequest | S
 /** 各类型默认超时（毫秒）：超时即 terminate Worker，硬止损死循环 */
 export const SANDBOX_TIMEOUT = {
   transform: 500,
+  dataScript: 1000,
   expression: 200,
   script: 3000,
 } as const;
+
+/** 隔离 iframe + Worker 冷启动握手超时上限（毫秒），与脚本自身执行超时解耦 */
+export const SANDBOX_STARTUP_TIMEOUT = 5000;
 
 /**
  * 能力白名单：沙箱可请求的全部调用名。

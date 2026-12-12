@@ -28,6 +28,10 @@ import {
   updateComponentApi,
 } from '@/services/api/component';
 import { formatDateTime } from '@/utils/format';
+import ModelPreviewer from '@/components/ModelPreviewer.vue';
+import WidgetThumbPreview from '@/components/WidgetThumbPreview.vue';
+import { getWidget, listWidgets } from '@dt/widgets';
+import { ModelAssetType } from '@dt/shared-types';
 
 const toast = useToast();
 const { confirm } = useConfirm();
@@ -41,6 +45,7 @@ const keyword = ref('');
 /** 分类导航 */
 const categories: Array<{ key: string; label: string; icon: string }> = [
   { key: '', label: '全部组件', icon: 'layers' },
+  { key: 'BUILTIN_2D', label: '内置二维组件', icon: 'chart' },
   { key: 'GIS_3D', label: '三维 GIS', icon: 'globe' },
   { key: 'MODEL_3D', label: '精细模型', icon: 'cube' },
   { key: 'CHART', label: '图表', icon: 'chart' },
@@ -56,6 +61,7 @@ const { run: runSearch } = useDebounce(() => {
 }, 350);
 
 async function fetchList(): Promise<void> {
+  if (activeCategory.value === 'BUILTIN_2D') return;
   loading.value = true;
   error.value = null;
   try {
@@ -85,8 +91,15 @@ function onSearch(value: string): void {
 function switchCategory(key: string): void {
   activeCategory.value = key;
   page.value = 1;
-  void fetchList();
+  if (key !== 'BUILTIN_2D') void fetchList();
 }
+
+const builtinWidgets = computed(() => {
+  const term = keyword.value.trim().toLowerCase();
+  return listWidgets().filter(
+    (widget) => !term || `${widget.name} ${widget.type}`.toLowerCase().includes(term),
+  );
+});
 
 /* ------------------------------ 新建/编辑 ------------------------------ */
 
@@ -123,17 +136,14 @@ const typeOptions = [
   { label: '兴趣点 POI', value: 'POI' },
   { label: '路径 PATH', value: 'PATH' },
   { label: '粒子 PARTICLE', value: 'PARTICLE' },
-  { label: '折线图 CHART_LINE', value: 'CHART_LINE' },
-  { label: '柱状图 CHART_BAR', value: 'CHART_BAR' },
-  { label: '饼图 CHART_PIE', value: 'CHART_PIE' },
-  { label: '仪表盘 CHART_GAUGE', value: 'CHART_GAUGE' },
-  { label: '文本 TEXT', value: 'TEXT' },
-  { label: '指标卡 METRIC_CARD', value: 'METRIC_CARD' },
-  { label: '表格 TABLE', value: 'TABLE' },
+  ...listWidgets().map((widget) => ({
+    label: `${widget.name} ${widget.type}`,
+    value: widget.type,
+  })),
 ];
 
 const categoryOptions = categories
-  .filter((c) => c.key !== '')
+  .filter((c) => c.key && c.key !== 'BUILTIN_2D')
   .map((c) => ({ label: c.label, value: c.key }));
 
 function openCreate(): void {
@@ -166,6 +176,27 @@ async function openEdit(item: ComponentListItem): Promise<void> {
     toast.error(e instanceof Error ? e.message : '加载组件详情失败');
   }
 }
+
+const dialogWidget = computed(() => getWidget(form.componentType));
+const dialogPreview = computed(() => {
+  if (!dialogWidget.value) return {};
+  try {
+    const schema = JSON.parse(
+      form.configSchemaJson || '{}',
+    ) as Partial<ComponentConfigSchema> | null;
+    if (schema?.props !== undefined && !Array.isArray(schema.props)) throw new Error();
+    const allowed = new Set(dialogWidget.value.configSchema.props.map((field) => field.key));
+    return {
+      overrides: Object.fromEntries(
+        (schema?.props ?? [])
+          .filter((field) => field && allowed.has(field.key) && field.default !== undefined)
+          .map((field) => [field.key, field.default]),
+      ),
+    };
+  } catch {
+    return { error: '配置 Schema 无效，当前显示组件默认示例。' };
+  }
+});
 
 /** 解析配置 Schema 文本，失败时返回 null 并提示 */
 function parseSchema(): Record<string, unknown> | null {
@@ -246,6 +277,28 @@ function typeLabel(type: string): string {
   return hit ? hit.label.split(' ')[0] : type;
 }
 
+const previewTarget = ref<{ name: string; url: string; assetType: string } | null>(null);
+
+function accessibleModelUrl(item: ComponentListItem): string | null {
+  const url = item.modelUrl?.trim() ?? '';
+  if (!url.startsWith('/') && !url.startsWith('http://') && !url.startsWith('https://'))
+    return null;
+  return url;
+}
+
+function previewAssetType(item: ComponentListItem): string {
+  if (item.componentType === 'TILES_3D') return ModelAssetType.TILES_3D;
+  const url = item.modelUrl?.toLowerCase() ?? '';
+  if (url.includes('tileset.json') || url.endsWith('.json')) return ModelAssetType.TILES_3D;
+  return ModelAssetType.GLB;
+}
+
+function openModelPreview(item: ComponentListItem): void {
+  const url = accessibleModelUrl(item);
+  if (!url) return;
+  previewTarget.value = { name: item.name, url, assetType: previewAssetType(item) };
+}
+
 onMounted(() => {
   void fetchList();
 });
@@ -281,13 +334,36 @@ onMounted(() => {
       <section class="main">
         <div class="toolbar">
           <div class="w-72">
-            <BaseInput :model-value="keyword" placeholder="搜索组件名称" clearable @update:model-value="onSearch" />
+            <BaseInput
+              :model-value="keyword"
+              placeholder="搜索组件名称"
+              clearable
+              @update:model-value="onSearch"
+            />
           </div>
           <div class="flex-1" />
           <BaseButton icon="refresh" @click="void fetchList()">刷新</BaseButton>
         </div>
 
-        <div v-if="loading && list.length === 0" class="state-box">
+        <template v-if="activeCategory === 'BUILTIN_2D'">
+          <p class="hint mb-3">
+            这里展示编辑器可直接添加的内置组件及默认示例。已入库的组件配置在其他分类中管理。
+          </p>
+          <EmptyState v-if="!builtinWidgets.length" text="未找到匹配的内置组件" />
+          <div v-else class="grid">
+            <article v-for="widget in builtinWidgets" :key="widget.type" class="card">
+              <div class="thumb"><WidgetThumbPreview :widget-type="widget.type" lazy /></div>
+              <div class="card-body">
+                <div class="card-title">{{ widget.name }}</div>
+                <p class="card-time">
+                  {{ widget.defaultRect.width }} × {{ widget.defaultRect.height }} ·
+                  {{ widget.type }}
+                </p>
+              </div>
+            </article>
+          </div>
+        </template>
+        <div v-else-if="loading && list.length === 0" class="state-box">
           <SpinnerBox size="lg" text="正在加载组件" />
         </div>
 
@@ -304,7 +380,12 @@ onMounted(() => {
           <div class="grid">
             <article v-for="item in list" :key="item.id" class="card">
               <div class="thumb">
-                <img v-if="item.thumbnailUrl" :src="item.thumbnailUrl" :alt="item.name" />
+                <WidgetThumbPreview
+                  v-if="getWidget(item.componentType)"
+                  :widget-type="item.componentType"
+                  lazy
+                />
+                <img v-else-if="item.thumbnailUrl" :src="item.thumbnailUrl" :alt="item.name" />
                 <IconBase v-else name="cube" :size="28" />
               </div>
               <div class="card-body">
@@ -317,7 +398,18 @@ onMounted(() => {
                 <p class="card-type">{{ typeLabel(item.componentType) }} · {{ item.version }}</p>
                 <p class="card-time">{{ formatDateTime(item.createdAt) }}</p>
                 <div class="card-actions">
-                  <BaseButton size="sm" type="text" icon="edit" @click="void openEdit(item)">编辑</BaseButton>
+                  <BaseButton
+                    v-if="accessibleModelUrl(item)"
+                    size="sm"
+                    type="text"
+                    icon="eye"
+                    @click="openModelPreview(item)"
+                  >
+                    预览
+                  </BaseButton>
+                  <BaseButton size="sm" type="text" icon="edit" @click="void openEdit(item)">
+                    编辑
+                  </BaseButton>
                   <div class="flex-1" />
                   <button class="icon-btn danger" @click="void onDelete(item)">
                     <IconBase name="trash" :size="15" />
@@ -332,8 +424,18 @@ onMounted(() => {
               :page="page"
               :limit="limit"
               :total="total"
-              @update:page="(v) => { onChangePage(v); void fetchList(); }"
-              @update:limit="(v) => { onChangeLimit(v); void fetchList(); }"
+              @update:page="
+                (v) => {
+                  onChangePage(v);
+                  void fetchList();
+                }
+              "
+              @update:limit="
+                (v) => {
+                  onChangeLimit(v);
+                  void fetchList();
+                }
+              "
             />
           </div>
         </template>
@@ -343,60 +445,123 @@ onMounted(() => {
     <BaseModal
       :visible="dialogVisible"
       :title="editingId ? '编辑组件' : '新建组件'"
-      width="640px"
+      :width="dialogWidget ? '900px' : '640px'"
       confirm-text="保存"
       :loading="saving"
       @update:visible="dialogVisible = $event"
       @confirm="void submit()"
     >
-      <div class="form-stack">
-        <label class="form-item">
-          <span class="form-label required">组件名称</span>
-          <BaseInput v-model="form.name" placeholder="例如：变电站主变压器" :maxlength="50" />
-        </label>
+      <div class="dialog-layout" :class="{ 'with-preview': dialogWidget }">
+        <div class="form-stack">
+          <label class="form-item">
+            <span class="form-label required">组件名称</span>
+            <BaseInput v-model="form.name" placeholder="例如：变电站主变压器" :maxlength="50" />
+          </label>
 
-        <div class="grid-2">
-          <div class="form-item">
-            <span class="form-label">组件类型</span>
-            <BaseSelect v-model="form.componentType" :options="typeOptions" />
+          <div class="grid-2">
+            <div class="form-item">
+              <span class="form-label">组件类型</span>
+              <BaseSelect v-model="form.componentType" :options="typeOptions" />
+            </div>
+            <div class="form-item">
+              <span class="form-label">所属分类</span>
+              <BaseSelect v-model="form.category" :options="categoryOptions" />
+            </div>
           </div>
+
+          <label class="form-item">
+            <span class="form-label">组件描述</span>
+            <BaseTextarea
+              v-model="form.description as string"
+              :rows="2"
+              placeholder="描述组件用途与适用场景"
+            />
+          </label>
+
+          <label class="form-item">
+            <span class="form-label">缩略图地址</span>
+            <BaseInput v-model="form.thumbnailUrl as string" placeholder="https://.../thumb.png" />
+          </label>
+
           <div class="form-item">
-            <span class="form-label">所属分类</span>
-            <BaseSelect v-model="form.category" :options="categoryOptions" />
+            <span class="form-label">配置 Schema（JSON）</span>
+            <BaseTextarea
+              v-model="form.configSchemaJson as string"
+              :rows="6"
+              placeholder='{"props": [{"key": "color", "label": "颜色", "type": "color", "default": "#1677ff"}]}'
+            />
+            <p v-if="schemaError" class="form-error">{{ schemaError }}</p>
+          </div>
+
+          <div class="form-row">
+            <span class="form-label inline">是否公共</span>
+            <BaseSwitch v-model="form.isPublic as boolean" />
+            <span class="hint">公共组件对所有租户可见</span>
           </div>
         </div>
-
-        <label class="form-item">
-          <span class="form-label">组件描述</span>
-          <BaseTextarea v-model="(form.description as string)" :rows="2" placeholder="描述组件用途与适用场景" />
-        </label>
-
-        <label class="form-item">
-          <span class="form-label">缩略图地址</span>
-          <BaseInput v-model="(form.thumbnailUrl as string)" placeholder="https://.../thumb.png" />
-        </label>
-
-        <div class="form-item">
-          <span class="form-label">配置 Schema（JSON）</span>
-          <BaseTextarea
-            v-model="(form.configSchemaJson as string)"
-            :rows="6"
-            placeholder='{"props": [{"key": "color", "label": "颜色", "type": "color", "default": "#1677ff"}]}'
-          />
-          <p v-if="schemaError" class="form-error">{{ schemaError }}</p>
-        </div>
-
-        <div class="form-row">
-          <span class="form-label inline">是否公共</span>
-          <BaseSwitch v-model="(form.isPublic as boolean)" />
-          <span class="hint">公共组件对所有租户可见</span>
-        </div>
+        <aside v-if="dialogWidget" class="dialog-preview">
+          <strong>实时预览</strong>
+          <div class="dialog-preview__thumb">
+            <WidgetThumbPreview
+              v-if="dialogVisible"
+              :widget-type="form.componentType"
+              :overrides="dialogPreview.overrides"
+            />
+          </div>
+          <p class="hint">
+            {{ dialogWidget.defaultRect.width }} × {{ dialogWidget.defaultRect.height }} · 示例数据
+          </p>
+          <p v-if="dialogPreview.error" class="form-error">{{ dialogPreview.error }}</p>
+        </aside>
       </div>
+    </BaseModal>
+
+    <BaseModal
+      :visible="previewTarget !== null"
+      :title="previewTarget ? `预览 ${previewTarget.name}` : '预览'"
+      width="860px"
+      hide-footer
+      @update:visible="
+        (v) => {
+          if (!v) previewTarget = null;
+        }
+      "
+      @cancel="previewTarget = null"
+    >
+      <ModelPreviewer
+        v-if="previewTarget"
+        :key="previewTarget.url"
+        :url="previewTarget.url"
+        :asset-type="previewTarget.assetType"
+      />
     </BaseModal>
   </div>
 </template>
 
 <style scoped>
+.dialog-layout.with-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+}
+.dialog-preview {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid #e8ecf3;
+  border-radius: 8px;
+}
+.dialog-preview__thumb {
+  height: 200px;
+  overflow: hidden;
+  border-radius: 6px;
+}
+@media (max-width: 680px) {
+  .dialog-layout.with-preview {
+    grid-template-columns: 1fr;
+  }
+}
 .page {
   padding: 24px 28px 32px;
 }
@@ -445,7 +610,9 @@ onMounted(() => {
   font-size: 13.5px;
   color: #4b5563;
   text-align: left;
-  transition: background 0.15s, color 0.15s;
+  transition:
+    background 0.15s,
+    color 0.15s;
 }
 .side-item:hover {
   background: #f4f7fb;
@@ -482,7 +649,9 @@ onMounted(() => {
   border: 1px solid #e8ecf3;
   border-radius: 12px;
   overflow: hidden;
-  transition: box-shadow 0.2s, transform 0.2s;
+  transition:
+    box-shadow 0.2s,
+    transform 0.2s;
 }
 .card:hover {
   box-shadow: 0 8px 22px rgba(16, 24, 40, 0.08);
@@ -496,7 +665,7 @@ onMounted(() => {
   color: #94a3b8;
   background: linear-gradient(135deg, #f5f8fc 0%, #eaf0f8 100%);
 }
-.thumb img {
+.thumb > img {
   width: 100%;
   height: 100%;
   object-fit: cover;

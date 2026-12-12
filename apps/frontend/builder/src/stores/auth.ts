@@ -99,8 +99,9 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  /** 按钮级权限判定 */
+  /** 按钮级权限判定（与后端 PermissionGuard 一致，SUPER_ADMIN 拥有全量权限） */
   function hasPermission(code: string): boolean {
+    if (isSuperAdmin.value) return true;
     const perms = profile.value?.permissions;
     return Array.isArray(perms) ? perms.includes(code as PermissionCode) : false;
   }

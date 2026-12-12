@@ -7,8 +7,8 @@
 import { computed, watch } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useEditorStore } from '@/stores/editor';
-import { getWidget } from '@dt/widgets';
-import type { ComponentConfigSchema, Transform } from '@dt/shared-types';
+import { evaluateVisibleExpr, getWidget } from '@dt/widgets';
+import type { ComponentConfigSchema, Transform, WidgetNode } from '@dt/shared-types';
 import BaseTabs from '@/components/ui/BaseTabs.vue';
 import BaseButton from '@/components/ui/BaseButton.vue';
 import BaseInput from '@/components/ui/BaseInput.vue';
@@ -25,6 +25,7 @@ import TransformEditor from './TransformEditor.vue';
 import DataBindingPanel from './DataBindingPanel.vue';
 import EventOrchestrationPanel from './EventOrchestrationPanel.vue';
 import StylePanel from './StylePanel.vue';
+import StateVarsPanel from './StateVarsPanel.vue';
 
 const store = useEditorStore();
 const toast = useToast();
@@ -55,15 +56,6 @@ const FALLBACK_3D_SCHEMAS: Record<string, ComponentConfigSchema> = {
         required: true,
         group: '模型',
         placeholder: '从模型资产库选择 GLB',
-      },
-      {
-        key: 'scale',
-        label: '缩放',
-        type: 'number',
-        default: 1,
-        min: 0.001,
-        step: 0.1,
-        group: '模型',
       },
       { key: 'castShadow', label: '投射阴影', type: 'boolean', default: false, group: '渲染' },
       {
@@ -179,10 +171,12 @@ const selectedSchema = computed<ComponentConfigSchema | null>(() => {
   const own = detail?.props ?? [];
   const fallback = FALLBACK_3D_SCHEMAS[type];
   if (!fallback) return detail ?? null;
-  // 组件自带 schema 里没有的字段，补到最前面（modelUrl 这类关键字段优先露出）
-  const has = (k: string): boolean => own.some((p) => p.key === k);
-  const missing = fallback.props.filter((p) => !has(p.key));
-  return { ...(detail ?? {}), props: [...missing, ...own] };
+  // 缩放只留在 TransformEditor，避免和属性表单里的 scale 互相覆盖。
+  const ownProps = type === 'MODEL_3D' ? own.filter((prop) => prop.key !== 'scale') : own;
+  const missing = fallback.props.filter(
+    (prop) => prop.key !== 'scale' && !ownProps.some((item) => item.key === prop.key),
+  );
+  return { ...(detail ?? {}), props: [...missing, ...ownProps] };
 });
 
 /** 选中 3D 组件时懒加载其详情（含 configSchema） */
@@ -204,8 +198,9 @@ const selectedConfigValue = computed<Record<string, unknown>>(() => {
   return node.kind === '2D' ? (node.data.props ?? {}) : (node.data.componentConfig ?? {});
 });
 
-/** 标记场景配置已修改（进入脏状态，便于自动保存） */
+/** 标记场景配置已修改（进入脏状态，便于自动保存；只读态不标脏） */
 function touch(): void {
+  if (!store.collabCanEdit) return;
   store.dirty = true;
 }
 
@@ -242,6 +237,7 @@ const sourceProviderOptions = [
 
 // -------------------------------------------------------------- 影像/瓦片增删
 function addImagery(): void {
+  if (!store.collabCanEdit) return;
   engineConfig.value.cesium.imageryLayers.push({
     id: `img-${Date.now()}`,
     name: '新建底图',
@@ -253,12 +249,14 @@ function addImagery(): void {
   touch();
 }
 function removeImagery(id: string): void {
+  if (!store.collabCanEdit) return;
   engineConfig.value.cesium.imageryLayers = engineConfig.value.cesium.imageryLayers.filter(
     (l) => l.id !== id,
   );
   touch();
 }
 function addTileset(): void {
+  if (!store.collabCanEdit) return;
   engineConfig.value.cesium.tilesets.push({
     id: `tiles-${Date.now()}`,
     name: '新建 3D Tiles',
@@ -268,6 +266,7 @@ function addTileset(): void {
   touch();
 }
 function removeTileset(id: string): void {
+  if (!store.collabCanEdit) return;
   engineConfig.value.cesium.tilesets = engineConfig.value.cesium.tilesets.filter(
     (t) => t.id !== id,
   );
@@ -275,6 +274,10 @@ function removeTileset(id: string): void {
 }
 
 function captureCamera(): void {
+  if (!store.collabCanEdit) {
+    store.captureCameraView(currentCamera.value);
+    return;
+  }
   store.captureCameraView(currentCamera.value);
   toast.success('已取当前相机视角');
 }
@@ -284,6 +287,47 @@ function onTransformChange(t: Transform): void {
   if (selectedNode.value?.kind === '3D') {
     store.updateComponent(selectedNode.value.id, { position: t }, 'xfm');
   }
+}
+
+const modelStatus = computed(() => {
+  const node = selectedNode.value;
+  if (!node || node.kind !== '3D' || node.data.componentType !== 'MODEL_3D') return null;
+  const config = node.data.componentConfig ?? {};
+  const url = String(config.modelUrl ?? config.url ?? '');
+  if (!url) return { status: 'empty' as const, text: '未选择模型', reason: '' };
+  const runtime = store.modelRuntime[node.id];
+  if (!runtime || runtime.status === 'loading' || runtime.status === 'placeholder') {
+    return { status: 'loading' as const, text: '模型加载中', reason: '' };
+  }
+  if (runtime.status === 'error') {
+    return {
+      status: 'error' as const,
+      text: '模型加载失败',
+      reason: runtime.reason || '请检查地址后重试',
+    };
+  }
+  return { status: 'ready' as const, text: '模型已就绪', reason: '' };
+});
+
+function focusSelectedModel(): void {
+  const node = selectedNode.value;
+  if (node?.kind === '3D') store.requestModelFocus(node.id);
+}
+
+function snapSelectedModel(): void {
+  const node = selectedNode.value;
+  if (node?.kind === '3D') store.requestModelSnap(node.id);
+}
+
+function resetSelectedScale(): void {
+  const node = selectedNode.value;
+  if (!node || node.kind !== '3D') return;
+  store.updateComponent(node.id, { position: { ...node.data.position, scale: 1 } }, 'scale-reset');
+}
+
+function retrySelectedModel(): void {
+  const node = selectedNode.value;
+  if (node?.kind === '3D') store.retryModel(node.id);
 }
 
 function onPropChange(value: Record<string, unknown>): void {
@@ -296,6 +340,21 @@ function onPropChange(value: Record<string, unknown>): void {
     store.updateComponent(node.id, { componentConfig: value }, 'prop');
   }
 }
+
+const selected2DNode = computed<WidgetNode | null>(() =>
+  selectedNode.value?.kind === '2D' ? (selectedNode.value.data as WidgetNode) : null,
+);
+
+const visibleExprActive = computed(() =>
+  evaluateVisibleExpr(selected2DNode.value?.visibleExpr, store.resolvedStateVars),
+);
+
+function onVisibleExprChange(raw: string | number | null): void {
+  if (!selected2DNode.value) return;
+  // 写入空字符串而非 undefined，确保 Yjs 协同会话能同步清空、标脏并进入撤销栈
+  const text = String(raw ?? '').trim();
+  store.updateNode(selected2DNode.value.id, { visibleExpr: text }, 'visible-expr');
+}
 </script>
 
 <template>
@@ -305,8 +364,12 @@ function onPropChange(value: Record<string, unknown>): void {
     <div class="panel-body">
       <!-- 属性 -->
       <div v-if="activeRightTab === 'prop'" class="tab-pane">
-        <!-- 无选中：场景级配置 -->
-        <div v-if="!selectedNode" class="scene-config">
+        <!-- 无选中：场景级配置（只读模式下整区禁用交互，防止 v-model 直接改写 engineConfig） -->
+        <div
+          v-if="!selectedNode"
+          class="scene-config"
+          :class="{ 'is-readonly': !store.collabCanEdit }"
+        >
           <section class="cfg-block">
             <h4>画布模式</h4>
             <div class="cfg-row">
@@ -321,6 +384,8 @@ function onPropChange(value: Record<string, unknown>): void {
               影像底图配置会保留，随时可以再打开。
             </p>
           </section>
+
+          <StateVarsPanel />
 
           <section class="cfg-block">
             <h4>Cesium 底图影像</h4>
@@ -746,6 +811,27 @@ function onPropChange(value: Record<string, unknown>): void {
             :model-value="(selectedNode.data as any).position"
             @change="onTransformChange"
           />
+          <div v-if="modelStatus" class="model-ops">
+            <p class="model-status" :data-status="modelStatus.status">
+              {{ modelStatus.text }}
+              <span v-if="modelStatus.reason">{{ modelStatus.reason }}</span>
+            </p>
+            <div class="model-actions">
+              <BaseButton type="ghost" size="sm" @click="focusSelectedModel">居中对焦</BaseButton>
+              <BaseButton type="ghost" size="sm" @click="snapSelectedModel">自动贴地</BaseButton>
+              <BaseButton type="ghost" size="sm" @click="resetSelectedScale">
+                恢复原始比例
+              </BaseButton>
+              <BaseButton
+                v-if="modelStatus.status === 'error'"
+                type="ghost"
+                size="sm"
+                @click="retrySelectedModel"
+              >
+                重试
+              </BaseButton>
+            </div>
+          </div>
           <PropFormRenderer
             v-if="selectedSchema"
             :schema="selectedSchema"
@@ -753,6 +839,28 @@ function onPropChange(value: Record<string, unknown>): void {
             @change="onPropChange"
           />
           <EmptyState v-else text="该组件无可配置属性" />
+
+          <section v-if="selected2DNode" class="cfg-block visible-expr-block">
+            <div class="ve-head">
+              <h4>条件显隐（多页联动）</h4>
+              <span
+                v-if="selected2DNode.visibleExpr?.trim()"
+                class="ve-badge"
+                :class="visibleExprActive ? 'is-show' : 'is-hide'"
+              >
+                当前：{{ visibleExprActive ? '显示' : '隐藏' }}
+              </span>
+            </div>
+            <BaseInput
+              :model-value="selected2DNode.visibleExpr ?? ''"
+              size="sm"
+              placeholder="如 activePage === '环保监管'（留空始终显示）"
+              @update:model-value="onVisibleExprChange"
+            />
+            <p class="cfg-hint">
+              基于场景全局变量求值；预览/发布页为假时隐藏，编辑画布保留半透明提示以便选取。
+            </p>
+          </section>
         </div>
       </div>
 
@@ -789,6 +897,10 @@ function onPropChange(value: Record<string, unknown>): void {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+.scene-config.is-readonly {
+  pointer-events: none;
+  opacity: 0.72;
 }
 .scene-config .cfg-block {
   border: 1px solid #eef1f5;
@@ -833,6 +945,23 @@ function onPropChange(value: Record<string, unknown>): void {
   color: #868e96;
   margin-bottom: 8px;
 }
+.model-ops {
+  margin: -4px 0 12px;
+}
+.model-status {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: #495057;
+}
+.model-status span {
+  display: block;
+  color: #e03131;
+}
+.model-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .node-config .sel-title {
   display: flex;
   align-items: center;
@@ -845,5 +974,35 @@ function onPropChange(value: Record<string, unknown>): void {
   font-size: 11px;
   color: #adb5bd;
   font-weight: 400;
+}
+.visible-expr-block {
+  border: 1px solid #eef1f5;
+  border-radius: 8px;
+  padding: 10px;
+  margin-top: 12px;
+}
+.ve-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.ve-head h4 {
+  margin: 0;
+  font-size: 13px;
+  color: #425466;
+}
+.ve-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+.ve-badge.is-show {
+  background: #dcfce7;
+  color: #15803d;
+}
+.ve-badge.is-hide {
+  background: #fef3c7;
+  color: #b45309;
 }
 </style>

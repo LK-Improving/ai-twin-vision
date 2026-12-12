@@ -23,16 +23,24 @@ function shiftDetail(base: LodDetail, offset: number): LodDetail {
  */
 export class LodController {
   private config: LodConfig;
+  private levels: LodConfig['levels'];
   /** 全局降级档位偏移（0=不降级，每降一级 +1） */
   private degradeOffset = 0;
 
   constructor(config: LodConfig) {
     this.config = config;
+    this.levels = this.sortedLevels(config);
   }
 
   setConfig(config: LodConfig): void {
     this.config = config;
+    this.levels = this.sortedLevels(config);
     this.degradeOffset = 0;
+  }
+
+  /** 阈值只在配置变更时排序，不为每个模型复制数组。 */
+  private sortedLevels(config: LodConfig): LodConfig['levels'] {
+    return [...config.levels].sort((a, b) => a.distance - b.distance);
   }
 
   get enabled(): boolean {
@@ -47,8 +55,7 @@ export class LodController {
   /** 按距离返回基础细节层级 */
   detailForDistance(distance: number): LodDetail {
     if (!this.config.enabled) return 'HIGH';
-    const levels = [...this.config.levels].sort((a, b) => a.distance - b.distance);
-    for (const lv of levels) {
+    for (const lv of this.levels) {
       if (distance <= lv.distance) return lv.detail;
     }
     return 'HIDDEN';

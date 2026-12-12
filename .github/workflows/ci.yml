@@ -175,6 +175,8 @@ jobs:
     env:
       API_PORT: '3001'
       E2E_BASE_URL: http://127.0.0.1:5199
+      # 整份 e2e 超过默认 15m access token。storageState 不会跟着轮换，后段用例和重试会 401
+      JWT_ACCESS_EXPIRES_IN: 2h
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

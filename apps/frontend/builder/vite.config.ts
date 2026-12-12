@@ -1,7 +1,76 @@
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
-import { defineConfig } from 'vite';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { defineConfig, type Plugin } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import cesium from 'vite-plugin-cesium';
+
+const DECODER_MIME: Record<string, string> = {
+  '.js': 'text/javascript',
+  '.wasm': 'application/wasm',
+};
+
+/** 把 three 自带的 Draco / Basis 解码器挂到 /draco 与 /basis，开发和构建都走同一路径。 */
+function threeDecoderStatic(): Plugin {
+  const require = createRequire(import.meta.url);
+  // three@0.168 的 exports 没有 ./package.json，require.resolve('three/package.json') 会
+  // ERR_PACKAGE_PATH_NOT_EXPORTED 并让 Vite 起不来。main 是 build/three.cjs，上一级才是包根。
+  const threeDir = path.resolve(path.dirname(require.resolve('three')), '..');
+  const sources: Record<string, string> = {
+    '/draco': path.join(threeDir, 'examples/jsm/libs/draco/gltf'),
+    '/basis': path.join(threeDir, 'examples/jsm/libs/basis'),
+  };
+  let outDir = '';
+
+  const serve = (prefix: string, dir: string) => {
+    return (req: IncomingMessage, res: ServerResponse, next: (err?: unknown) => void) => {
+      const raw = req.url?.split('?')[0] ?? '';
+      if (raw !== prefix && !raw.startsWith(`${prefix}/`)) {
+        next();
+        return;
+      }
+      const rel = decodeURIComponent(raw.slice(prefix.length)).replace(/^\/+/, '');
+      if (!rel || rel.includes('..')) {
+        res.statusCode = 400;
+        res.end();
+        return;
+      }
+      const root = path.resolve(dir);
+      const file = path.resolve(root, rel);
+      if (!file.startsWith(root)) {
+        res.statusCode = 403;
+        res.end();
+        return;
+      }
+      if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
+        next();
+        return;
+      }
+      res.setHeader('Content-Type', DECODER_MIME[path.extname(file)] ?? 'application/octet-stream');
+      fs.createReadStream(file).pipe(res);
+    };
+  };
+
+  return {
+    name: 'dt-three-decoders',
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir);
+    },
+    configureServer(server) {
+      for (const [prefix, dir] of Object.entries(sources)) {
+        server.middlewares.use(serve(prefix, dir));
+      }
+    },
+    closeBundle() {
+      if (!outDir) return;
+      for (const [prefix, dir] of Object.entries(sources)) {
+        fs.cpSync(dir, path.join(outDir, prefix.slice(1)), { recursive: true });
+      }
+    },
+  };
+}
 
 /**
  * Vite 构建配置
@@ -17,7 +86,7 @@ export default defineConfig(({ mode }) => {
   void mode;
   const backendTarget = `http://localhost:${process.env.BACKEND_PORT ?? '3001'}`;
   return {
-    plugins: [vue(), cesium()],
+    plugins: [vue(), cesium(), threeDecoderStatic()],
     resolve: {
       alias: {
         '@': fileURLToPath(new URL('./src', import.meta.url)),

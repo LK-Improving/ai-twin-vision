@@ -2,12 +2,12 @@
 /**
  * 图层树面板。
  * 顶层按 layers（GIS / 精细模型 / 大屏面板）分组，下挂三维实例与 2D 节点。
- * 支持点选 / 多选（ctrl 切换、shift 连续）、显隐、锁定、拖拽排序、右键菜单、重命名。
+ * 支持搜索、画布选中后展开祖先并滚动定位、点选 / 多选、显隐、锁定、拖拽排序、右键菜单、重命名。
  */
-import { computed, ref } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useEditorStore } from '@/stores/editor';
-import type { WidgetNode, SceneComponentInstance } from '@dt/shared-types';
+import type { WidgetNode, SceneComponentInstance, SceneLayer } from '@dt/shared-types';
 import { getWidget } from '@dt/widgets';
 import IconBase from '@/components/ui/IconBase.vue';
 import OutlineNode from './OutlineNode.vue';
@@ -69,25 +69,116 @@ const grouped = computed(() =>
     }),
 );
 
+const keyword = ref('');
+const collapsedIds = ref<string[]>([]);
+const scrollEl = ref<HTMLElement | null>(null);
+
+function itemMatches(item: TreeItem, query: string): boolean {
+  return item.name.toLowerCase().includes(query) || item.type.toLowerCase().includes(query);
+}
+
+function filterItems(items: TreeItem[], query: string, keep: Set<string>): TreeItem[] {
+  const out: TreeItem[] = [];
+  for (const item of items) {
+    const children = item.children ? filterItems(item.children, query, keep) : [];
+    const matched = itemMatches(item, query);
+    if (matched || keep.has(item.id) || children.length > 0) {
+      out.push({
+        ...item,
+        children: matched ? item.children : children,
+      });
+    }
+  }
+  return out;
+}
+
+function ancestorIds(id: string): string[] {
+  const path: string[] = [];
+  const walk = (list: WidgetNode[], parents: string[]): boolean => {
+    for (const node of list) {
+      if (node.id === id) {
+        path.push(...parents);
+        return true;
+      }
+      if (node.children?.length && walk(node.children, [...parents, node.id])) return true;
+    }
+    return false;
+  };
+  walk(page.value.nodes, []);
+  return path;
+}
+
+const selectedKeep = computed(() => {
+  const keep = new Set<string>();
+  for (const id of selectedIds.value) {
+    keep.add(id);
+    for (const ancestor of ancestorIds(id)) keep.add(ancestor);
+  }
+  return keep;
+});
+
+const visibleGroups = computed(() => {
+  const query = keyword.value.trim().toLowerCase();
+  if (!query) return grouped.value;
+  return grouped.value
+    .map((group) => ({
+      ...group,
+      items: filterItems(group.items, query, selectedKeep.value),
+    }))
+    .filter((group) => group.items.length > 0);
+});
+
 function isSelected(id: string): boolean {
   return selectedIds.value.includes(id);
 }
 
+function layerOpen(id: string): boolean {
+  return keyword.value.trim().length > 0 || !collapsedIds.value.includes(id);
+}
+
+function toggleCollapsed(id: string): void {
+  const next = new Set(collapsedIds.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  collapsedIds.value = [...next];
+}
+
+function reveal(id: string): void {
+  const layer = findLayerOf(id);
+  const openIds = new Set([id, ...ancestorIds(id), ...(layer ? [layer.id] : [])]);
+  collapsedIds.value = collapsedIds.value.filter((item) => !openIds.has(item));
+}
+
+function escapeAttr(id: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(id);
+  return id.replace(/"/g, '\\"');
+}
+
+watch(selectedIds, async (ids) => {
+  const id = ids[ids.length - 1];
+  if (!id) return;
+  reveal(id);
+  await nextTick();
+  const row = scrollEl.value?.querySelector(`[data-id="${escapeAttr(id)}"]`);
+  if (row && typeof row.scrollIntoView === 'function') {
+    row.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+});
+
 function onSelect(id: string, e: MouseEvent, list: TreeItem[]): void {
   if (e.ctrlKey || e.metaKey) {
     const set = new Set(selectedIds.value);
-    // 多选切换：已选则移除，未选则加入
     if (set.has(id)) set.delete(id);
     else set.add(id);
     store.selectNodes([...set]);
   } else if (e.shiftKey) {
-    const ids = list.map((i) => i.id);
+    const ids = list.map((item) => item.id);
     const last = selectedIds.value[selectedIds.value.length - 1];
-    const a = ids.indexOf(last);
-    const b = ids.indexOf(id);
-    if (a >= 0 && b >= 0) {
-      const [s, e2] = a < b ? [a, b] : [b, a];
-      store.selectNodes(ids.slice(s, e2 + 1));
+    const from = ids.indexOf(last);
+    const to = ids.indexOf(id);
+    if (from >= 0 && to >= 0) {
+      const [start, end] = from < to ? [from, to] : [to, from];
+      store.selectNodes(ids.slice(start, end + 1));
     } else {
       store.selectNodes([id]);
     }
@@ -103,7 +194,6 @@ function toggleLock(id: string): void {
   store.lockNode(id);
 }
 
-// -------------------------------------------------------------- 右键菜单
 const menu = ref<{ x: number; y: number; id: string } | null>(null);
 function onContext(id: string, e: MouseEvent): void {
   e.preventDefault();
@@ -125,53 +215,72 @@ function onRename(): void {
   if (menu.value) {
     const node = findNodeById(page.value.nodes, menu.value.id);
     const comp = components.value.find((c) => c.id === menu.value!.id);
-    const v = node?.name ?? comp?.name ?? '';
-    editing.value = { id: menu.value.id, value: v };
+    const value = node?.name ?? comp?.name ?? '';
+    editing.value = { id: menu.value.id, value };
   }
   closeMenu();
 }
+
+function walkItems(
+  items: TreeItem[],
+  visit: (item: TreeItem, siblings: TreeItem[]) => boolean,
+): boolean {
+  for (const item of items) {
+    if (visit(item, items)) return true;
+    if (item.children?.length && walkItems(item.children, visit)) return true;
+  }
+  return false;
+}
+
+function siblingIds(id: string, items: TreeItem[]): string[] | null {
+  let found: string[] | null = null;
+  walkItems(items, (item, siblings) => {
+    if (item.id !== id) return false;
+    found = siblings.map((sibling) => sibling.id);
+    return true;
+  });
+  return found;
+}
+
 function moveLayer(dir: 'up' | 'down' | 'top' | 'bottom'): void {
   if (!menu.value) return;
   const layer = findLayerOf(menu.value.id);
   if (!layer) return;
-  const list = (layer.engine === 'DOM' ? page.value.nodes : components.value) as Array<{
-    id: string;
-    layerId: string | null;
-    sortOrder: number;
-  }>;
-  const ids = list
-    .filter((x) => x.layerId === layer.id)
-    .sort((a, b) => a.sortOrder - b.sortOrder)
-    .map((x) => x.id);
-  const idx = ids.indexOf(menu.value.id);
-  if (idx < 0) return;
+  const group = grouped.value.find((item) => item.layer.id === layer.id);
+  const ids = group ? siblingIds(menu.value.id, group.items) : null;
+  if (!ids) return;
+  const index = ids.indexOf(menu.value.id);
+  if (index < 0) return;
   const reordered = [...ids];
-  const [it] = reordered.splice(idx, 1);
-  let target = idx;
-  if (dir === 'up') target = Math.max(0, idx - 1);
-  else if (dir === 'down') target = Math.min(reordered.length, idx + 1);
+  const [it] = reordered.splice(index, 1);
+  let target = index;
+  if (dir === 'up') target = Math.max(0, index - 1);
+  else if (dir === 'down') target = Math.min(reordered.length, index + 1);
   else if (dir === 'top') target = 0;
   else target = reordered.length;
   reordered.splice(target, 0, it);
   store.reorderLayer(layer.id, reordered);
   closeMenu();
 }
-function findLayerOf(id: string) {
-  for (const g of grouped.value) if (g.items.some((i) => i.id === id)) return g.layer;
+
+function findLayerOf(id: string): SceneLayer | null {
+  for (const group of grouped.value) {
+    if (siblingIds(id, group.items)) return group.layer;
+  }
   return null;
 }
+
 function findNodeById(list: WidgetNode[], id: string): WidgetNode | null {
   for (const n of list) {
     if (n.id === id) return n;
     if (n.children) {
-      const r = findNodeById(n.children, id);
-      if (r) return r;
+      const found = findNodeById(n.children, id);
+      if (found) return found;
     }
   }
   return null;
 }
 
-// -------------------------------------------------------------- 拖拽排序
 const dragId = ref<string | null>(null);
 function onDragStart(id: string, e: DragEvent): void {
   dragId.value = id;
@@ -182,41 +291,35 @@ function onDrop(e: DragEvent, layerId: string): void {
   const id = dragId.value;
   dragId.value = null;
   if (!id) return;
-  const layer = layers.value.find((l) => l.id === layerId);
-  if (!layer) return;
-  const list = (layer.engine === 'DOM' ? page.value.nodes : components.value) as Array<{
-    id: string;
-    layerId: string | null;
-    sortOrder: number;
-  }>;
-  const ids = list
-    .filter((x) => x.layerId === layerId)
-    .sort((a, b) => a.sortOrder - b.sortOrder)
-    .map((x) => x.id);
-  if (ids.indexOf(id) < 0) return;
+  const group = grouped.value.find((item) => item.layer.id === layerId);
+  if (!group) return;
+  const ids = siblingIds(id, group.items);
+  if (!ids) return;
+  const from = ids.indexOf(id);
+  if (from < 0) return;
   const dropEl = (e.target as HTMLElement).closest('[data-id]');
-  const dropId = dropEl?.getAttribute('data-id');
-  const to = dropId ? ids.indexOf(dropId) : ids.length - 1;
+  const dropId = dropEl?.getAttribute('data-id') ?? '';
+  let to = dropId ? ids.indexOf(dropId) : ids.length;
+  if (to < 0) return;
   const reordered = [...ids];
-  const from = reordered.indexOf(id);
   reordered.splice(from, 1);
-  const insertAt = to < 0 ? reordered.length : Math.max(0, reordered.indexOf(String(to)));
+  const insertAt = from < to ? to - 1 : to;
   reordered.splice(insertAt, 0, id);
+  if (reordered.every((item, index) => item === ids[index])) return;
   store.reorderLayer(layerId, reordered);
 }
 
-// -------------------------------------------------------------- 重命名
 const editing = ref<{ id: string; value: string } | null>(null);
 function commitRename(id: string, value: string): void {
-  const v = value.trim();
+  const next = value.trim();
   editing.value = null;
   const node = findNodeById(page.value.nodes, id);
-  if (node && v) {
-    store.updateNode(id, { name: v }, 'rename');
+  if (node && next) {
+    store.updateNode(id, { name: next }, 'rename');
   } else {
     const comp = components.value.find((c) => c.id === id);
-    if (comp && v) {
-      store.updateComponent(id, { name: v }, 'rename');
+    if (comp && next) {
+      store.updateComponent(id, { name: next }, 'rename');
     }
   }
 }
@@ -224,9 +327,23 @@ function commitRename(id: string, value: string): void {
 
 <template>
   <div class="outline-panel" @click="closeMenu">
-    <div class="outline-scroll">
-      <section v-for="g in grouped" :key="g.layer.id" class="outline-group" @dragover.prevent>
+    <label class="outline-search">
+      <IconBase name="search" :size="14" />
+      <input v-model="keyword" type="search" placeholder="搜索图层" aria-label="搜索图层" />
+    </label>
+    <div ref="scrollEl" class="outline-scroll">
+      <p v-if="keyword.trim() && !visibleGroups.length" class="empty-hint">没有匹配的图层</p>
+      <section v-for="g in visibleGroups" :key="g.layer.id" class="outline-group" @dragover.prevent>
         <div class="group-head">
+          <button
+            type="button"
+            class="expand-btn"
+            :aria-expanded="layerOpen(g.layer.id)"
+            :aria-label="layerOpen(g.layer.id) ? '折叠图层' : '展开图层'"
+            @click.stop="toggleCollapsed(g.layer.id)"
+          >
+            {{ layerOpen(g.layer.id) ? '▾' : '▸' }}
+          </button>
           <span class="group-name">{{ g.layer.name }}</span>
           <IconBase
             :name="g.layer.visible ? 'eye' : 'eye-off'"
@@ -236,18 +353,26 @@ function commitRename(id: string, value: string): void {
           />
         </div>
 
-        <div class="group-items" :data-layer="g.layer.id" @drop="onDrop($event, g.layer.id)">
+        <div
+          v-show="layerOpen(g.layer.id)"
+          class="group-items"
+          :data-layer="g.layer.id"
+          @drop="onDrop($event, g.layer.id)"
+        >
           <template v-if="g.layer.engine === 'DOM'">
             <OutlineNode
               v-for="item in g.items"
               :key="item.id"
               :item="item"
-              :selected="isSelected(item.id)"
+              :selected-ids="selectedIds"
+              :collapsed-ids="collapsedIds"
+              :force-open="keyword.trim().length > 0"
               :editing-id="editing?.id ?? null"
               :editing-value="editing?.value ?? ''"
               @select="(id, e) => onSelect(id, e, g.items)"
               @toggle-visible="toggleVisible"
               @toggle-lock="toggleLock"
+              @toggle-expand="toggleCollapsed"
               @context="onContext"
               @dragstart="onDragStart"
               @commit-rename="commitRename"
@@ -307,6 +432,24 @@ function commitRename(id: string, value: string): void {
   display: flex;
   flex-direction: column;
 }
+.outline-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 8px 0;
+  padding: 4px 8px;
+  border: 1px solid #e3e8ef;
+  border-radius: 8px;
+  color: #adb5bd;
+}
+.outline-search input {
+  flex: 1;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font-size: 12px;
+  color: #343a40;
+}
 .outline-scroll {
   flex: 1;
   overflow-y: auto;
@@ -318,6 +461,7 @@ function commitRename(id: string, value: string): void {
 .group-head {
   display: flex;
   align-items: center;
+  gap: 4px;
   padding: 6px 4px;
   font-size: 13px;
   font-weight: 600;
@@ -328,6 +472,15 @@ function commitRename(id: string, value: string): void {
 }
 .group-eye {
   color: #adb5bd;
+  cursor: pointer;
+}
+.expand-btn {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #868e96;
   cursor: pointer;
 }
 .group-items {

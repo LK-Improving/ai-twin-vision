@@ -24,14 +24,16 @@ export interface UndoRedoOptions {
 }
 
 export interface UndoRedoApi<T> {
-  /** 压入一个新快照；mergeKey 相同且落在时间窗内则合并为同一条 */
-  push: (snapshot: T, mergeKey?: string) => void;
+  /** 压入一个新快照；mergeKey 相同且落在时间窗内则合并为同一条。返回是否新增了栈条目 */
+  push: (snapshot: T, mergeKey?: string) => boolean;
   /** 撤销，返回应恢复到的快照；已是栈底返回 undefined */
   undo: () => T | undefined;
   /** 重做，返回新快照；已是栈顶返回 undefined */
   redo: () => T | undefined;
   canUndo: ComputedRef<boolean>;
   canRedo: ComputedRef<boolean>;
+  /** 清空当前游标之后的 redo 分支（混合历史栈在另一侧开启新分支时调用） */
+  clearRedo: () => void;
   /** 以新快照重置整条历史（仅保留该基线） */
   reset: (snapshot: T) => void;
   /** 清空历史，回退到初始基线 */
@@ -49,7 +51,7 @@ export function useUndoRedo<T>(initial: T, options: UndoRedoOptions = {}): UndoR
   const lastMergeKey = ref<string | null>(null);
   const lastPushAt = ref(0);
 
-  function push(snapshot: T, mergeKey?: string): void {
+  function push(snapshot: T, mergeKey?: string): boolean {
     const snap = deepClone(snapshot);
     const now = Date.now();
     // 合并仅允许发生在栈顶：撤销到中途后紧跟的同 mergeKey 操作属于「新分支」，
@@ -77,6 +79,7 @@ export function useUndoRedo<T>(initial: T, options: UndoRedoOptions = {}): UndoR
     }
     lastMergeKey.value = mergeKey ?? null;
     lastPushAt.value = now;
+    return !canMerge;
   }
 
   function undo(): T | undefined {
@@ -89,6 +92,12 @@ export function useUndoRedo<T>(initial: T, options: UndoRedoOptions = {}): UndoR
     if (index.value >= stack.value.length - 1) return undefined;
     index.value += 1;
     return deepClone(stack.value[index.value]);
+  }
+
+  function clearRedo(): void {
+    if (index.value < stack.value.length - 1) {
+      stack.value = stack.value.slice(0, index.value + 1);
+    }
   }
 
   function reset(snapshot: T): void {
@@ -105,5 +114,5 @@ export function useUndoRedo<T>(initial: T, options: UndoRedoOptions = {}): UndoR
   const canUndo = computed(() => index.value > 0);
   const canRedo = computed(() => index.value < stack.value.length - 1);
 
-  return { push, undo, redo, canUndo, canRedo, reset, clear };
+  return { push, undo, redo, canUndo, canRedo, clearRedo, reset, clear };
 }

@@ -6,9 +6,9 @@
 #   docker compose -f docker/docker-compose.prod.yml --env-file .env.prod up -d --build
 #
 # 存储边界声明：
-#   当前版本仅实现本地持久卷存储（STORAGE_DRIVER=local，挂载 dt_prod_uploads → /app/uploads）；
-#   本编排刻意不包含 MinIO，避免误以为 S3/MinIO 存储已生效。
-#   多实例水平扩容需另行实现跨实例 Socket.IO Redis Adapter、共享存储及 MQTT 单点消费锁。
+#   默认使用本地持久卷存储（STORAGE_DRIVER=local，挂载 dt_prod_uploads → /app/uploads）；
+#   如需接入外部 MinIO / S3 兼容对象存储，在 .env.prod 中配置 STORAGE_DRIVER=s3 与 MINIO_* 即可生效。
+#   多实例水平扩容需另行实现跨实例 Socket.IO Redis Adapter 与 MQTT 单点消费锁。
 ##############################################
 name: digital-twin-prod
 
@@ -103,13 +103,26 @@ services:
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?请在 .env.prod 设置 JWT_REFRESH_SECRET}
       JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-7d}
       SCREEN_TICKET_TTL_SEC: ${SCREEN_TICKET_TTL_SEC:-7200}
-      STORAGE_DRIVER: local
+      STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
       LOCAL_STORAGE_DIR: /app/uploads
       UPLOAD_URL_PREFIX: /static
       UPLOAD_MAX_SIZE: ${UPLOAD_MAX_SIZE:-524288000}
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-}
+      MINIO_PORT: ${MINIO_PORT:-9000}
+      MINIO_USE_SSL: ${MINIO_USE_SSL:-false}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-}
+      MINIO_BUCKET: ${MINIO_BUCKET:-}
+      MINIO_REGION: ${MINIO_REGION:-us-east-1}
       MQTT_INGEST_ENABLED: ${MQTT_INGEST_ENABLED:-false}
       MQTT_INGEST_BROKER_URL: ${MQTT_INGEST_BROKER_URL:-mqtt://mosquitto:1883}
       CESIUM_ION_TOKEN: ${CESIUM_ION_TOKEN:-}
+      LLM_API_URL: ${LLM_API_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      VISION_API_URL: ${VISION_API_URL:-}
+      VISION_API_KEY: ${VISION_API_KEY:-}
+      VISION_MODEL: ${VISION_MODEL:-}
     volumes:
       - dt_prod_uploads:/app/uploads
       - dt_prod_logs:/app/logs

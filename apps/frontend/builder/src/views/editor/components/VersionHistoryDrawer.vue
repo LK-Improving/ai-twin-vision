@@ -17,7 +17,7 @@ import EmptyState from '@/components/ui/EmptyState.vue';
 const store = useEditorStore();
 const toast = useToast();
 const { confirm } = useConfirm();
-const { sceneId } = storeToRefs(store);
+const { sceneId, collabCanEdit } = storeToRefs(store);
 
 const loading = ref(false);
 const versions = ref<SceneVersionItem[]>([]);
@@ -70,7 +70,15 @@ onMounted(load);
             <div class="vh-sub">{{ v.publishedByName || '未知' }} · {{ v.publishedAt }}</div>
           </div>
         </div>
-        <BaseButton type="ghost" size="sm" icon="rollback" @click="rollback(v)">回滚</BaseButton>
+        <BaseButton
+          type="ghost"
+          size="sm"
+          icon="rollback"
+          :disabled="!collabCanEdit"
+          @click="rollback(v)"
+        >
+          回滚
+        </BaseButton>
       </li>
     </ul>
   </div>

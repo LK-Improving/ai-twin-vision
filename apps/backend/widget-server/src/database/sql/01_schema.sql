@@ -435,6 +435,32 @@ COMMENT ON COLUMN iot_alert_event.status IS '状态：0-未处理，1-已确认�
 CREATE INDEX IF NOT EXISTS idx_alert_event_tenant_time ON iot_alert_event (tenant_id, triggered_at DESC);
 CREATE INDEX IF NOT EXISTS idx_alert_event_status ON iot_alert_event (status, alert_level);
 
+CREATE TABLE IF NOT EXISTS iot_device_command (
+    id              UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID         NOT NULL REFERENCES sys_tenant (id),
+    device_id       UUID         NOT NULL REFERENCES iot_device (id) ON DELETE CASCADE,
+    device_code     VARCHAR(100) NOT NULL,
+    protocol        VARCHAR(20)  NOT NULL,
+    property_code   VARCHAR(100) NOT NULL,
+    target_value    JSONB        NOT NULL,
+    previous_value  JSONB,
+    actual_value    JSONB,
+    status          VARCHAR(20)  NOT NULL DEFAULT 'PENDING',
+    receipt_code    VARCHAR(64),
+    receipt_message VARCHAR(500),
+    reason          VARCHAR(300),
+    operator_id     UUID         NOT NULL,
+    operator_name   VARCHAR(100) NOT NULL,
+    client_ip       VARCHAR(45),
+    latency_ms      INT,
+    requested_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    completed_at    TIMESTAMPTZ
+);
+COMMENT ON TABLE  iot_device_command IS '受控设备写指令审计与回执流水表';
+COMMENT ON COLUMN iot_device_command.status IS '执行状态：PENDING/ACKED/FAILED/TIMEOUT/REJECTED';
+CREATE INDEX IF NOT EXISTS idx_device_command_device_time ON iot_device_command (device_id, requested_at DESC);
+CREATE INDEX IF NOT EXISTS idx_device_command_tenant_time ON iot_device_command (tenant_id, requested_at DESC);
+
 -- =============================================================
 -- 五、系统日志
 -- =============================================================

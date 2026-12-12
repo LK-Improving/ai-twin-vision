@@ -7,6 +7,7 @@ import {
   RoleCode,
   type CollabErrorCode,
   type CollabMember,
+  type CollabResetPayload,
   type CollabSyncPayload,
 } from '@dt/shared-types';
 import { SceneCollabDocEntity, SceneEntity } from '../scene/entities';
@@ -24,8 +25,8 @@ const COLLAB_PALETTE = [
   '#20c997',
 ];
 
-/** 单次增量更新上限（256 KB），防止恶意大包撑爆内存与广播通道 */
-const MAX_UPDATE_BYTES = 256 * 1024;
+/** 单次增量更新上限（512 KB），覆盖完整画布批量复制/删除同时防止恶意大包撑爆内存与广播通道 */
+const MAX_UPDATE_BYTES = 512 * 1024;
 /** 防抖落盘延迟（毫秒） */
 const DEFAULT_PERSIST_DEBOUNCE_MS = 500;
 
@@ -66,6 +67,11 @@ export interface LeaveRoomNotice {
   members: CollabMember[];
 }
 
+export interface RoomResetNotice {
+  roomKey: string;
+  payload: CollabResetPayload;
+}
+
 interface CollabRoomState {
   sceneId: string;
   tenantId: string;
@@ -79,20 +85,26 @@ interface CollabRoomState {
   flushing: Promise<void> | null;
 }
 
-/** 按 userId 确定性映射颜色 */
-function pickMemberColor(userId: string): string {
+/** 优先使用用户的确定性色；房间内冲突时选择未使用的颜色。 */
+function pickMemberColor(userId: string, members: Iterable<CollabMember>): string {
   let hash = 0;
   for (let i = 0; i < userId.length; i += 1) {
     hash = (hash * 31 + userId.charCodeAt(i)) >>> 0;
   }
-  return COLLAB_PALETTE[hash % COLLAB_PALETTE.length];
+  const used = new Set(Array.from(members, (member) => member.color));
+  const start = hash % COLLAB_PALETTE.length;
+  for (let i = 0; i < COLLAB_PALETTE.length; i += 1) {
+    const color = COLLAB_PALETTE[(start + i) % COLLAB_PALETTE.length];
+    if (!used.has(color)) return color;
+  }
+  return COLLAB_PALETTE[start];
 }
 
 /** 基础 UUID v4/通用格式校验，避免非法 sceneId 直接打到 Postgres uuid 列报错 */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * 场景 Yjs 多人协同服务（阶段 5 首版：聚焦场景节点属性实时协同）。
+ * 场景 Yjs 多人协同服务（阶段 6.4：支持完整画布结构与属性实时协同）。
  *
  * 职责：
  * 1. 按 `t:{tenantId}:collab:{sceneId}` 隔离维护内存 Y.Doc 与在线成员；
@@ -109,6 +121,7 @@ export class CollabService implements OnModuleDestroy {
   /** 记录每个 socket 已加入的 roomKey 集合，便于 disconnect 清理 */
   private readonly clientRooms = new Map<string, Set<string>>();
   private readonly persistDebounceMs: number;
+  private onRoomResetCallback: ((notice: RoomResetNotice) => void) | null = null;
 
   constructor(
     @InjectRepository(SceneEntity)
@@ -118,6 +131,11 @@ export class CollabService implements OnModuleDestroy {
     private readonly authzService: AuthzService,
   ) {
     this.persistDebounceMs = DEFAULT_PERSIST_DEBOUNCE_MS;
+  }
+
+  /** 注册房间重置广播回调（由 RealtimeGateway 在初始化时注入，避免循环依赖） */
+  setOnRoomReset(callback: ((notice: RoomResetNotice) => void) | null): void {
+    this.onRoomResetCallback = callback;
   }
 
   /** 构建带租户隔离的协同房间名 */
@@ -205,7 +223,7 @@ export class CollabService implements OnModuleDestroy {
       clientId: identity.clientId,
       userId: identity.userId,
       username: identity.username || '未命名用户',
-      color: pickMemberColor(identity.userId),
+      color: existing?.color ?? pickMemberColor(identity.userId, room.members.values()),
       canEdit,
       selectedNodeId: existing?.selectedNodeId ?? null,
     };
@@ -271,7 +289,7 @@ export class CollabService implements OnModuleDestroy {
       return {
         ok: false,
         code: 'READ_ONLY',
-        message: '当前账号仅有只读权限，无法修改协同节点属性',
+        message: '当前账号仅有只读权限，无法修改协同场景',
       };
     }
     // 实时复核权限（AuthzService 内置 Redis 缓存），防止长连接期间被吊销 scene:edit 后继续写入
@@ -366,9 +384,15 @@ export class CollabService implements OnModuleDestroy {
   }
 
   /**
-   * 重置指定场景的协同文档（用于场景版本回滚后清除旧协同增量，避免回滚结果被旧 Yjs 状态覆盖）。
+   * 重置指定场景的协同文档（用于场景版本回滚后清除旧协同增量）：
+   * - 清空持久化记录与内存 Y.Doc，并驱逐旧房间内全部在线成员，防止未刷新客户端继续上行旧 update；
+   * - 触发网关广播 `collab:reset`，通知其他在线协作者立即清零脏状态并重载场景。
    */
-  async resetRoom(tenantId: string, sceneId: string): Promise<void> {
+  async resetRoom(
+    tenantId: string,
+    sceneId: string,
+    options?: { reason?: 'rollback'; versionNo?: number },
+  ): Promise<void> {
     const roomKey = this.collabRoomKey(tenantId, sceneId);
     const room = this.rooms.get(roomKey);
     if (room) {
@@ -383,12 +407,28 @@ export class CollabService implements OnModuleDestroy {
           /* 旧刷盘异常忽略，下面即将清理数据库与内存 */
         }
       }
+      for (const clientId of room.members.keys()) {
+        const joined = this.clientRooms.get(clientId);
+        if (joined) {
+          joined.delete(roomKey);
+          if (joined.size === 0) this.clientRooms.delete(clientId);
+        }
+      }
+      room.members.clear();
       room.dirty = false;
       room.version = 0;
       room.doc.destroy();
-      room.doc = new Y.Doc();
+      this.rooms.delete(roomKey);
     }
     await this.collabDocRepo.delete({ sceneId, tenantId });
+    this.onRoomResetCallback?.({
+      roomKey,
+      payload: {
+        sceneId,
+        reason: options?.reason ?? 'rollback',
+        versionNo: options?.versionNo,
+      },
+    });
   }
 
   /** 客户端主动离开指定协同房间 */

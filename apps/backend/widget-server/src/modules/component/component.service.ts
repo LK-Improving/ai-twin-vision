@@ -310,13 +310,26 @@ export class ComponentService {
     return entity;
   }
 
+  /** 把入库的相对存储路径映射成与文件服务一致的可访问地址。 */
+  private toModelUrl(storagePath: string | null): string | null {
+    if (!storagePath) return null;
+    const value = storagePath.trim();
+    if (/^(https?:)?\/\//i.test(value) || value.startsWith('/')) return value;
+    const prefix = (process.env.UPLOAD_URL_PREFIX ?? '/static').replace(/\/+$/, '');
+    const rel = value
+      .replace(/\\/g, '/')
+      .replace(/^\/+/, '')
+      .replace(/^uploads\//, '');
+    return `${prefix}/${rel}`;
+  }
+
   private toListItem(entity: ComponentEntity): ComponentListItem {
     return {
       id: entity.id,
       name: entity.name,
       componentType: entity.componentType,
       category: entity.category,
-      modelUrl: entity.modelFilePath,
+      modelUrl: this.toModelUrl(entity.modelFilePath),
       thumbnailUrl: entity.thumbnail,
       isPublic: entity.isPublic,
       version: entity.version,

@@ -5,7 +5,13 @@ import axios, {
   type AxiosResponse,
   type InternalAxiosRequestConfig,
 } from 'axios';
-import { BizCode, resolveBizMessage, type ApiResponse, type TokenPair } from '@dt/shared-types';
+import {
+  BIZ_CODE_MESSAGE,
+  BizCode,
+  resolveBizMessage,
+  type ApiResponse,
+  type TokenPair,
+} from '@dt/shared-types';
 import {
   clearAuth,
   getAccessToken,
@@ -106,30 +112,65 @@ function redirectLogin(): void {
   }
 }
 
-function toApiError(error: AxiosError<ApiResponse>): ApiError {
-  const body = error.response?.data;
-  if (body && typeof body === 'object' && 'code' in body) {
-    const code = body.code;
-    const message = body.message || resolveBizMessage(code);
-    return new ApiError(code, message);
+const SERVER_ERROR = '服务器开小差了，请稍后重试';
+
+// 31004 也会包装第三方原始异常；只允许已核实的固定服务端提示穿透。
+const safeAiGenerationMessages = new Set([
+  '视觉模型未配置，请配置 VISION_API_URL、VISION_API_KEY 和 VISION_MODEL',
+  '真实模型未配置，请在服务端配置 LLM_API_URL、LLM_API_KEY 和 LLM_MODEL',
+  '真实模型服务地址配置无效',
+  '真实模型请求失败，请检查服务端配置和模型服务',
+  '真实模型响应过大',
+  '真实模型响应格式无效',
+  '真实模型请求超时',
+  '真实模型请求失败或响应格式无效',
+  '真实模型规划内容不符合安全约束',
+  '真实模型建筑规划不符合安全约束',
+  '真实模型指标规划不符合安全约束',
+]);
+
+function responseError(body: unknown, status?: number): ApiError {
+  const response = body && typeof body === 'object' ? (body as Partial<ApiResponse>) : undefined;
+  const code =
+    typeof response?.code === 'number' ? response.code : (status ?? BizCode.INTERNAL_ERROR);
+  const message = typeof response?.message === 'string' ? response.message.trim() : '';
+  const knownBusiness =
+    code >= 10000 && Object.prototype.hasOwnProperty.call(BIZ_CODE_MESSAGE, code);
+  if (knownBusiness) {
+    const safeMessage =
+      code !== BizCode.AI_GENERATE_FAILED || safeAiGenerationMessages.has(message);
+    return new ApiError(code, (safeMessage && message) || resolveBizMessage(code));
   }
-  if (error.code === 'ECONNABORTED' || /timeout/i.test(error.message)) {
-    return new ApiError(BizCode.INTERNAL_ERROR, '请求超时，请稍后重试');
+  if ((status !== undefined && status >= 500) || (code >= 500 && code < 600)) {
+    return new ApiError(code, SERVER_ERROR);
   }
-  if (!error.response) {
-    return new ApiError(BizCode.INTERNAL_ERROR, '网络异常，无法连接服务器');
+  // 标准 HTTP 4xx 文案可用于参数校验；未知业务码不透传原文。
+  if (code >= 400 && code < 500 && Object.prototype.hasOwnProperty.call(BIZ_CODE_MESSAGE, code)) {
+    return new ApiError(code, message || resolveBizMessage(code));
   }
-  return new ApiError(error.response.status, error.response.statusText || '请求失败');
+  return new ApiError(code, '操作失败');
 }
 
-function showErrorToast(code: number, message: string): void {
+function toApiError(error: AxiosError<ApiResponse>): ApiError {
+  if (!error.response) {
+    if (
+      error.code === 'ECONNABORTED' ||
+      error.code === 'ETIMEDOUT' ||
+      /timeout/i.test(error.message)
+    ) {
+      return new ApiError(BizCode.INTERNAL_ERROR, '请求超时，请稍后重试');
+    }
+    return new ApiError(BizCode.INTERNAL_ERROR, '网络异常，无法连接服务器');
+  }
+  return responseError(error.response.data, error.response.status);
+}
+
+function showErrorToast(error: ApiError): void {
   const toast = useToast();
-  if (code === BizCode.FORBIDDEN) {
+  if (error.code === BizCode.FORBIDDEN) {
     toast.warning('权限不足，请联系管理员');
-  } else if (code >= 500) {
-    toast.error('服务器开小差了，请稍后重试');
   } else {
-    toast.error(message || '操作失败');
+    toast.error(error.message);
   }
 }
 
@@ -142,9 +183,9 @@ instance.interceptors.response.use(
       if (body.code === BizCode.SUCCESS) {
         return body.data as unknown as AxiosResponse;
       }
-      const message = resolveBizMessage(body.code, body.message || '操作失败');
-      showErrorToast(body.code, message);
-      return Promise.reject(new ApiError(body.code, message));
+      const apiError = responseError(body, response.status);
+      showErrorToast(apiError);
+      return Promise.reject(apiError);
     }
     // 非标准响应原样透传
     return response;
@@ -178,7 +219,7 @@ instance.interceptors.response.use(
     }
 
     const apiError = toApiError(error);
-    showErrorToast(apiError.code, apiError.message);
+    showErrorToast(apiError);
     return Promise.reject(apiError);
   },
 );

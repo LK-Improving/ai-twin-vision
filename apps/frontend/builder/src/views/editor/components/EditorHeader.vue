@@ -10,8 +10,8 @@ import { storeToRefs } from 'pinia';
 import { useEditorStore } from '@/stores/editor';
 import { SCENE_STATUS_TEXT, SceneStatus } from '@dt/shared-types';
 import BaseButton from '@/components/ui/BaseButton.vue';
+import BaseTooltip from '@/components/ui/BaseTooltip.vue';
 import BaseInput from '@/components/ui/BaseInput.vue';
-import BaseModal from '@/components/ui/BaseModal.vue';
 import BaseDrawer from '@/components/ui/BaseDrawer.vue';
 import PublishDialog from './PublishDialog.vue';
 import VersionHistoryDrawer from './VersionHistoryDrawer.vue';
@@ -28,6 +28,8 @@ const {
   showGrid,
   showRuler,
   globeEnabled,
+  interactionMode,
+  hide2DOverlay,
   theme,
   collabStatus,
   collabCanEdit,
@@ -74,12 +76,16 @@ function goBack(): void {
 }
 
 function onNameDblClick(): void {
+  if (!collabCanEdit.value) return;
   nameDraft.value = sceneDetail.value?.name ?? '';
   editingName.value = true;
 }
 
 function commitName(): void {
-  if (!sceneDetail.value) return;
+  if (!sceneDetail.value || !collabCanEdit.value) {
+    editingName.value = false;
+    return;
+  }
   const v = nameDraft.value.trim();
   if (v && v !== sceneDetail.value.name) {
     sceneDetail.value.name = v;
@@ -101,9 +107,16 @@ const collabBadge = computed(() => {
           cls: 'collab-on',
           title: 'Yjs 多人协同已连接',
         }
-      : { label: '协同只读', cls: 'collab-ro', title: '当前账号仅有查看权限，无法编辑节点属性' };
+      : { label: '协同只读', cls: 'collab-ro', title: '当前账号仅有查看权限，无法修改场景内容' };
   }
   if (collabStatus.value === 'reconnecting' || collabStatus.value === 'connecting') {
+    if (collabMembers.value.length <= 1) {
+      return {
+        label: '连接中',
+        cls: 'collab-quiet',
+        title: '当前只有你在编辑，协同重连不影响本地修改',
+      };
+    }
     return {
       label: '协同重连中',
       cls: 'collab-wait',
@@ -142,42 +155,127 @@ const collabBadge = computed(() => {
     </div>
 
     <div class="header-center">
-      <BaseButton type="ghost" size="sm" icon="undo" :disabled="!canUndo" @click="store.undo()" />
-      <BaseButton type="ghost" size="sm" icon="redo" :disabled="!canRedo" @click="store.redo()" />
+      <BaseTooltip content="撤销">
+        <BaseButton
+          type="ghost"
+          size="sm"
+          icon="undo"
+          aria-label="撤销"
+          :disabled="!canUndo"
+          @click="store.undo()"
+        />
+      </BaseTooltip>
+      <BaseTooltip content="重做">
+        <BaseButton
+          type="ghost"
+          size="sm"
+          icon="redo"
+          aria-label="重做"
+          :disabled="!canRedo"
+          @click="store.redo()"
+        />
+      </BaseTooltip>
       <span class="divider" />
-      <BaseButton
-        type="ghost"
-        size="sm"
-        icon="grid"
-        :class="{ 'is-on': showGrid }"
-        @click="store.toggleGrid()"
-      />
-      <BaseButton
-        type="ghost"
-        size="sm"
-        icon="ruler"
-        :class="{ 'is-on': showRuler }"
-        @click="store.toggleRuler()"
-      />
-      <BaseButton
-        type="ghost"
-        size="sm"
-        icon="globe"
-        :class="{ 'is-on': globeEnabled }"
-        :title="globeEnabled ? '隐藏三维地球（切换为空白画布）' : '显示三维地球'"
-        @click="store.setGlobeEnabled(!globeEnabled)"
-      />
-      <BaseButton
-        type="ghost"
-        size="sm"
-        :icon="theme === 'dark' ? 'sun' : 'moon'"
-        :title="theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'"
-        @click="store.toggleTheme()"
-      />
+      <BaseTooltip content="网格">
+        <BaseButton
+          type="ghost"
+          size="sm"
+          icon="grid"
+          aria-label="网格"
+          :aria-pressed="showGrid"
+          :class="{ 'is-on': showGrid }"
+          @click="store.toggleGrid()"
+        />
+      </BaseTooltip>
+      <BaseTooltip content="标尺">
+        <BaseButton
+          type="ghost"
+          size="sm"
+          icon="ruler"
+          aria-label="标尺"
+          :aria-pressed="showRuler"
+          :class="{ 'is-on': showRuler }"
+          @click="store.toggleRuler()"
+        />
+      </BaseTooltip>
+      <BaseTooltip :content="globeEnabled ? '隐藏三维地球' : '显示三维地球'">
+        <BaseButton
+          type="ghost"
+          size="sm"
+          icon="globe"
+          aria-label="三维地球"
+          :aria-pressed="globeEnabled"
+          :class="{ 'is-on': globeEnabled }"
+          @click="store.setGlobeEnabled(!globeEnabled)"
+        />
+      </BaseTooltip>
       <span class="divider" />
-      <BaseButton type="ghost" size="sm" icon="minus" @click="store.zoomOut()" />
+      <div
+        class="mode-switch"
+        role="group"
+        aria-label="交互模式切换"
+        data-testid="editor-mode-switch"
+      >
+        <BaseTooltip content="2D 排版模式：选中、拖拽与对齐 2D 大屏组件">
+          <button
+            type="button"
+            class="mode-btn"
+            :class="{ active: interactionMode === '2d' }"
+            :aria-pressed="interactionMode === '2d'"
+            data-testid="editor-mode-2d"
+            @click="store.setInteractionMode('2d')"
+          >
+            2D 排版
+          </button>
+        </BaseTooltip>
+        <BaseTooltip content="3D 视角模式：半透明穿透 2D 面板，自由旋转缩放与拾取 3D 模型">
+          <button
+            type="button"
+            class="mode-btn"
+            :class="{ active: interactionMode === '3d' }"
+            :aria-pressed="interactionMode === '3d'"
+            data-testid="editor-mode-3d"
+            @click="store.setInteractionMode('3d')"
+          >
+            3D 视角
+          </button>
+        </BaseTooltip>
+      </div>
+      <BaseTooltip :content="hide2DOverlay ? '显示 2D 面板' : '隐藏 2D 面板'">
+        <BaseButton
+          type="ghost"
+          size="sm"
+          :icon="hide2DOverlay ? 'eye-off' : 'eye'"
+          :aria-label="hide2DOverlay ? '显示 2D 面板' : '隐藏 2D 面板'"
+          :aria-pressed="hide2DOverlay"
+          :class="{ 'is-on': hide2DOverlay }"
+          data-testid="editor-toggle-2d-overlay"
+          @click="store.toggleHide2DOverlay()"
+        />
+      </BaseTooltip>
+      <BaseTooltip :content="theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'">
+        <BaseButton
+          type="ghost"
+          size="sm"
+          :icon="theme === 'dark' ? 'sun' : 'moon'"
+          :aria-label="theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'"
+          @click="store.toggleTheme()"
+        />
+      </BaseTooltip>
+      <span class="divider" />
+      <BaseTooltip content="缩小">
+        <BaseButton
+          type="ghost"
+          size="sm"
+          icon="minus"
+          aria-label="缩小"
+          @click="store.zoomOut()"
+        />
+      </BaseTooltip>
       <span class="zoom-text">{{ Math.round(canvasScale * 100) }}%</span>
-      <BaseButton type="ghost" size="sm" icon="plus" @click="store.zoomIn()" />
+      <BaseTooltip content="放大">
+        <BaseButton type="ghost" size="sm" icon="plus" aria-label="放大" @click="store.zoomIn()" />
+      </BaseTooltip>
       <BaseButton type="ghost" size="sm" icon="fit" @click="fitScreen">适应</BaseButton>
     </div>
 
@@ -210,12 +308,19 @@ const collabBadge = computed(() => {
         size="sm"
         icon="save"
         :loading="saving"
-        :class="{ 'save-hot': dirty }"
+        :disabled="!collabCanEdit"
+        :class="{ 'save-hot': dirty && collabCanEdit }"
         @click="store.save()"
       >
         保存
       </BaseButton>
-      <BaseButton type="primary" size="sm" icon="rocket" @click="showPublish = true">
+      <BaseButton
+        type="primary"
+        size="sm"
+        icon="rocket"
+        :disabled="!collabCanEdit"
+        @click="showPublish = true"
+      >
         发布
       </BaseButton>
     </div>
@@ -294,6 +399,40 @@ const collabBadge = computed(() => {
 .is-on {
   color: #00b8d9 !important;
 }
+.mode-switch {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 2px;
+  border-radius: 7px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  gap: 2px;
+}
+.mode-btn {
+  height: 24px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+.mode-btn:hover {
+  color: #0f172a;
+}
+.mode-btn.active {
+  background: #00b8d9;
+  color: #fff;
+  font-weight: 600;
+}
 .collab {
   display: flex;
   align-items: center;
@@ -322,6 +461,12 @@ const collabBadge = computed(() => {
 .collab-err {
   background: #fff5f5;
   color: #e03131;
+}
+.collab-quiet {
+  background: transparent;
+  color: #94a3b8;
+  font-weight: 400;
+  padding: 0;
 }
 .avatar {
   width: 26px;

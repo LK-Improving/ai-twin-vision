@@ -59,13 +59,37 @@ export function assignMerge<T extends Record<string, unknown>>(target: T, patch:
   }
 }
 
-/** 单调递增序号，避免纯随机造成冲突 */
+/** 单调递增序号，配合随机片段避免多客户端同毫秒新增冲突 */
 let _seq = 0;
 
-/** 生成带前缀的唯一 ID（时间基数 + 自增序号，足够编辑期唯一） */
+/** 生成带前缀的唯一 ID（时间基数 + 随机片段 + 自增序号，防止多端协同同毫秒撞 ID） */
 export function uid(prefix = 'n'): string {
   _seq += 1;
-  return `${prefix}_${Date.now().toString(36)}_${_seq.toString(36)}`;
+  const rand = Math.random().toString(36).slice(2, 6);
+  return `${prefix}_${Date.now().toString(36)}_${rand}_${_seq.toString(36)}`;
+}
+
+/**
+ * UUID v4。优先 crypto.randomUUID（仅 HTTPS / localhost）。
+ * 纯 HTTP 局域网没有安全上下文时，改用 getRandomValues 组 v4。
+ */
+export function newUuid(): string {
+  const cryptoObj = globalThis.crypto;
+  try {
+    if (typeof cryptoObj?.randomUUID === 'function') return cryptoObj.randomUUID();
+  } catch {
+    /* 非安全上下文可能直接抛错 */
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof cryptoObj?.getRandomValues === 'function') {
+    cryptoObj.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 /** 数值约束到 [min, max] */

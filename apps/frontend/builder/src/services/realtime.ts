@@ -15,9 +15,11 @@ import {
   type CollabJoinPayload,
   type CollabLeavePayload,
   type CollabMembersPayload,
+  type CollabResetPayload,
   type CollabSyncPayload,
   type CollabUpdateClientPayload,
   type CollabUpdateServerPayload,
+  type DeviceCommandReceiptPayload,
   type DeviceStatusPayload,
   type RealtimeSubscribePayload,
   type TelemetryPushPayload,
@@ -27,12 +29,14 @@ import { ensureFreshToken } from '@/services/request';
 
 export type TelemetryHandler = (payload: TelemetryPushPayload) => void;
 export type DeviceStatusHandler = (payload: DeviceStatusPayload) => void;
+export type DeviceCommandReceiptHandler = (payload: DeviceCommandReceiptPayload) => void;
 export type AlertHandler = (payload: AlertTriggeredPayload) => void;
 export type ConnectionHandler = (connected: boolean) => void;
 export type CollabSyncHandler = (payload: CollabSyncPayload) => void;
 export type CollabUpdateHandler = (payload: CollabUpdateServerPayload) => void;
 export type CollabMembersHandler = (payload: CollabMembersPayload) => void;
 export type CollabErrorHandler = (payload: CollabErrorPayload) => void;
+export type CollabResetHandler = (payload: CollabResetPayload) => void;
 
 class RealtimeClient {
   private socket: Socket | null = null;
@@ -42,12 +46,14 @@ class RealtimeClient {
   private collabSceneId: string | null = null;
   private telemetryHandlers = new Set<TelemetryHandler>();
   private statusHandlers = new Set<DeviceStatusHandler>();
+  private commandReceiptHandlers = new Set<DeviceCommandReceiptHandler>();
   private alertHandlers = new Set<AlertHandler>();
   private connectionHandlers = new Set<ConnectionHandler>();
   private collabSyncHandlers = new Set<CollabSyncHandler>();
   private collabUpdateHandlers = new Set<CollabUpdateHandler>();
   private collabMembersHandlers = new Set<CollabMembersHandler>();
   private collabErrorHandlers = new Set<CollabErrorHandler>();
+  private collabResetHandlers = new Set<CollabResetHandler>();
   /** Access Token 主动续期定时器 */
   private authTimer: number | null = null;
   /**
@@ -63,6 +69,11 @@ class RealtimeClient {
 
   /** 当前连接状态（响应式场景请配合 onConnection 使用） */
   connected = false;
+
+  /** 当前 Socket 连接 ID，断线时不使用过期身份。 */
+  get clientId(): string | null {
+    return this.connected ? (this.socket?.id ?? null) : null;
+  }
 
   /**
    * 建立连接（幂等；已连接时直接返回）。
@@ -85,14 +96,16 @@ class RealtimeClient {
     if (!token) return; // 未登录：保持离线，由调用方在登录后重试
 
     await new Promise<void>((resolve) => {
-      const socket = io({
+      const socketOrigin = (globalThis as { __DT_SOCKET_ORIGIN__?: string }).__DT_SOCKET_ORIGIN__;
+      const options = {
         path: '/socket.io',
         auth: { token },
         transports: ['websocket', 'polling'],
         reconnection: true,
         reconnectionDelay: 1000,
         reconnectionDelayMax: 15_000,
-      });
+      };
+      const socket = socketOrigin ? io(socketOrigin, options) : io(options);
 
       socket.on('connect', () => {
         this.connected = true;
@@ -117,6 +130,13 @@ class RealtimeClient {
         this.statusHandlers.forEach((h) => h(payload));
       });
 
+      socket.on(
+        RealtimeServerEvent.DEVICE_COMMAND_RECEIPT,
+        (payload: DeviceCommandReceiptPayload) => {
+          this.commandReceiptHandlers.forEach((h) => h(payload));
+        },
+      );
+
       socket.on(RealtimeServerEvent.ALERT_TRIGGERED, (payload: AlertTriggeredPayload) => {
         this.alertHandlers.forEach((h) => h(payload));
       });
@@ -135,6 +155,10 @@ class RealtimeClient {
 
       socket.on(RealtimeServerEvent.COLLAB_ERROR, (payload: CollabErrorPayload) => {
         this.collabErrorHandlers.forEach((h) => h(payload));
+      });
+
+      socket.on(RealtimeServerEvent.COLLAB_RESET, (payload: CollabResetPayload) => {
+        this.collabResetHandlers.forEach((h) => h(payload));
       });
 
       socket.on(RealtimeServerEvent.ERROR, (payload: { message?: string }) => {
@@ -222,6 +246,12 @@ class RealtimeClient {
     return () => this.statusHandlers.delete(handler);
   }
 
+  /** 受控设备写指令回执监听；返回取消函数 */
+  onDeviceCommandReceipt(handler: DeviceCommandReceiptHandler): () => void {
+    this.commandReceiptHandlers.add(handler);
+    return () => this.commandReceiptHandlers.delete(handler);
+  }
+
   /** 告警触发/恢复监听；返回取消函数 */
   onAlert(handler: AlertHandler): () => void {
     this.alertHandlers.add(handler);
@@ -302,6 +332,11 @@ class RealtimeClient {
     return () => this.collabErrorHandlers.delete(handler);
   }
 
+  onCollabReset(handler: CollabResetHandler): () => void {
+    this.collabResetHandlers.add(handler);
+    return () => this.collabResetHandlers.delete(handler);
+  }
+
   /**
    * 主动续期握手令牌。
    *
@@ -341,12 +376,14 @@ class RealtimeClient {
     this.collabSceneId = null;
     this.telemetryHandlers.clear();
     this.statusHandlers.clear();
+    this.commandReceiptHandlers.clear();
     this.alertHandlers.clear();
     this.connectionHandlers.clear();
     this.collabSyncHandlers.clear();
     this.collabUpdateHandlers.clear();
     this.collabMembersHandlers.clear();
     this.collabErrorHandlers.clear();
+    this.collabResetHandlers.clear();
   }
 
   /** 重连后重放全部订阅 */

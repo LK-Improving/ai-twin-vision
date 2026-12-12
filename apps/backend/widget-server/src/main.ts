@@ -8,27 +8,12 @@ import helmet from 'helmet';
 import * as path from 'node:path';
 import { AppModule } from './app.module';
 import { createSwaggerBuilder } from './config/swagger';
-
-/**
- * 模型/贴图等静态资源扩展名 → Content-Type 映射。
- * Express 自带的 mime 表对 .glb/.fbx 等可能给不出正确类型，显式补齐，
- * 便于浏览器与 GLTFLoader 正确处理（.wasm 必须为 application/wasm，否则流式实例化失败）。
- */
-const MODEL_MIME: Record<string, string> = {
-  '.glb': 'model/gltf-binary',
-  '.gltf': 'model/gltf+json',
-  '.fbx': 'application/octet-stream',
-  '.obj': 'text/plain; charset=utf-8',
-  '.mtl': 'text/plain; charset=utf-8',
-  '.drc': 'application/octet-stream',
-  '.ktx2': 'image/ktx2',
-  '.hdr': 'image/vnd.radiance',
-  '.b3dm': 'application/octet-stream',
-  '.pnts': 'application/octet-stream',
-  '.i3dm': 'application/octet-stream',
-  '.cmpt': 'application/octet-stream',
-  '.wasm': 'application/wasm',
-};
+import { FileStorageService } from './modules/file/storage/file-storage.service';
+import {
+  STATIC_ASSET_MIME,
+  createCompressionFilter,
+  createStaticStorageMiddleware,
+} from './modules/file/storage/static-proxy';
 
 /**
  * 应用启动入口。
@@ -50,32 +35,41 @@ async function bootstrap(): Promise<void> {
   const apiPrefix = config.get<string>('apiPrefix') ?? 'api';
   const apiVersion = config.get<string>('apiVersion') ?? 'v1';
   const corsOrigins = config.get<string[]>('corsOrigins') ?? ['http://localhost:5173'];
+  const storageDriver = config.get<'local' | 's3'>('storage.driver') ?? 'local';
   const storageDir = config.get<string>('storage.localDir') ?? path.join(process.cwd(), 'uploads');
   // 与 FileService.toFileItem 返回的 url 前缀保持一致
   const staticPrefix = process.env.UPLOAD_URL_PREFIX ?? '/static';
 
   app.use(helmet({ crossOriginResourcePolicy: false }));
-  app.use(compression());
-
-  // 上传的模型/贴图通过 /static 暴露，供预览页与发布大屏直接加载
-  app.useStaticAssets(storageDir, {
-    prefix: `${staticPrefix}/`,
-    index: false,
-    fallthrough: true,
-    setHeaders: (res, filePath) => {
-      const mime = MODEL_MIME[path.extname(filePath).toLowerCase()];
-      if (mime) res.setHeader('Content-Type', mime);
-      // 文件名带 md5，内容不可变，可长期缓存
-      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-    },
-  });
-
+  // 跨域配置置于 /static 之前，确保跨域直连静态模型/贴图与 Range 预检均正确携带 CORS 头
   app.enableCors({
     origin: corsOrigins.length > 0 ? corsOrigins : true,
     credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Device-Id', 'X-Request-Id'],
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Device-Id', 'X-Request-Id', 'Range'],
+    exposedHeaders: ['Content-Range', 'Accept-Ranges', 'Content-Length', 'ETag'],
   });
+  app.use(compression({ filter: createCompressionFilter(staticPrefix) }));
+
+  // 上传的模型/贴图通过 /static 暴露，供预览页与发布大屏直接加载：
+  // - local 模式走 Express 静态目录直出；
+  // - s3 模式走统一流式代理（支持 Range/HEAD/304，并自动兜底回读本地历史文件）。
+  if (storageDriver === 's3') {
+    const fileStorage = app.get(FileStorageService);
+    app.use(staticPrefix, createStaticStorageMiddleware(fileStorage));
+  } else {
+    app.useStaticAssets(storageDir, {
+      prefix: `${staticPrefix}/`,
+      index: false,
+      fallthrough: true,
+      setHeaders: (res, filePath) => {
+        const mime = STATIC_ASSET_MIME[path.extname(filePath).toLowerCase()];
+        if (mime) res.setHeader('Content-Type', mime);
+        // 文件名带 md5，内容不可变，可长期缓存
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      },
+    });
+  }
 
   // URI 版本控制：/api/v1/xxx
   app.setGlobalPrefix(apiPrefix);

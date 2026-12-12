@@ -2,12 +2,11 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "baseUrl": ".",
-    "rootDir": "src",
-    "outDir": "dist",
     "composite": false,
     "noEmit": true,
     "paths": {
-      "@dt/shared-types": ["../shared-types/dist/index.d.ts"]
+      "@dt/shared-types": ["../shared-types/dist/index.d.ts"],
+      "@dt/data-processor": ["../data-processor/src/index.ts"]
     }
   },
   "include": ["src/**/*.ts"],

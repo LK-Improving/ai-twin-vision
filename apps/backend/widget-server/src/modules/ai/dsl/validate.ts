@@ -1,4 +1,5 @@
 import type { SceneDsl } from './types';
+import { validateVisualPlan } from './visual-plan';
 
 /** 校验结果：ok=false 表示硬约束未通过（拒绝生成） */
 export interface DslValidation {
@@ -27,7 +28,14 @@ export function validateSceneDsl(dsl: SceneDsl): DslValidation {
   if (!dsl.site?.anchor || typeof dsl.site.anchor.longitude !== 'number') {
     errors.push('site.anchor 缺省或非法');
   }
-  if (!Array.isArray(dsl.buildings) || dsl.buildings.length === 0) {
+  if (dsl.visual !== undefined) {
+    try {
+      validateVisualPlan(dsl.visual);
+    } catch {
+      errors.push('视觉画布规划不符合安全约束');
+    }
+  }
+  if (!Array.isArray(dsl.buildings) || (!dsl.visual && dsl.buildings.length === 0)) {
     errors.push('至少需要 1 栋建筑');
   }
 
@@ -86,7 +94,7 @@ export function validateSceneDsl(dsl: SceneDsl): DslValidation {
   }
 
   // 软约束：绿地覆盖率为 0
-  if (!dsl.greenery || dsl.greenery.length === 0) {
+  if (!dsl.visual && (!dsl.greenery || dsl.greenery.length === 0)) {
     warnings.push('园区未规划绿地，覆盖率 0');
   }
 

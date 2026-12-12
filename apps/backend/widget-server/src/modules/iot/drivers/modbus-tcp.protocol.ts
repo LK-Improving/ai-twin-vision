@@ -8,10 +8,11 @@
  */
 
 export type ModbusReadFunctionCode = 3 | 4;
+export type ModbusWriteFunctionCode = 6 | 16;
 
 export type ModbusDataType = 'uint16' | 'int16' | 'uint32' | 'int32' | 'float32';
 
-/** 单个只读点位映射配置 */
+/** 单个点位映射配置（默认只读；显式声明 writable: true 且为 FC03 保持寄存器时才开放写控制） */
 export interface ModbusPointMapping {
   propertyCode: string;
   functionCode: ModbusReadFunctionCode;
@@ -22,6 +23,12 @@ export interface ModbusPointMapping {
   scale: number;
   /** 线性偏移量，默认 0 */
   offset: number;
+  /** 是否开放写控制（仅 FC03 保持寄存器生效，默认 false） */
+  writable?: boolean;
+  /** 写入安全下限（可选） */
+  min?: number;
+  /** 写入安全上限（可选） */
+  max?: number;
 }
 
 /** 单台 Modbus TCP 设备的完整轮询配置 */
@@ -160,6 +167,9 @@ export function parseModbusDeviceConfig(
         dataType: cfg.dataType,
         scale: cfg.scale,
         offset: cfg.offset,
+        writable: cfg.writable,
+        min: cfg.min,
+        max: cfg.max,
       }),
     );
   }
@@ -200,6 +210,12 @@ function parseSinglePoint(raw: Record<string, unknown>): ModbusPointMapping {
 
   const scale = toFiniteNumber(raw.scale) ?? 1;
   const offset = toFiniteNumber(raw.offset) ?? 0;
+  const writable = raw.writable === true || raw.writable === 'true' || raw.writable === 1;
+  const min = toFiniteNumber(raw.min) ?? undefined;
+  const max = toFiniteNumber(raw.max) ?? undefined;
+  if (min !== undefined && max !== undefined && min > max) {
+    throw new Error(`Modbus 点位 ${propertyCode} 上下限无效（min=${min} > max=${max}）`);
+  }
   const regCount = registerCountForType(dataTypeRaw);
   if (address + regCount > 65536) {
     throw new Error(
@@ -214,6 +230,9 @@ function parseSinglePoint(raw: Record<string, unknown>): ModbusPointMapping {
     dataType: dataTypeRaw,
     scale,
     offset,
+    ...(writable ? { writable: true } : {}),
+    ...(min !== undefined ? { min } : {}),
+    ...(max !== undefined ? { max } : {}),
   };
 }
 
@@ -355,6 +374,152 @@ export function decodeRegisterValue(
     throw new Error(`解码后的寄存器数值无效（raw=${raw}, dataType=${dataType}）`);
   }
   return Number(scaled.toFixed(6));
+}
+
+/** 将工程数值按点位缩放与数据类型反算编码为大端寄存器字节（用于 FC06 / FC16 受控写） */
+export function encodeRegisterValue(
+  value: number,
+  dataType: ModbusDataType,
+  scale = 1,
+  offset = 0,
+): Buffer {
+  if (!Number.isFinite(value)) {
+    throw new Error(`Modbus 写入数值无效：${String(value)}`);
+  }
+  if (!Number.isFinite(scale) || scale === 0) {
+    throw new Error(`Modbus 缩放系数不能为 0（scale=${scale}）`);
+  }
+  const raw = (value - offset) / scale;
+  if (!Number.isFinite(raw)) {
+    throw new Error(`Modbus 换算原始值无效：${String(raw)}`);
+  }
+
+  if (dataType === 'float32') {
+    if (!Number.isFinite(Math.fround(raw))) {
+      throw new Error(`float32 写入值溢出单精度范围（raw=${raw}）`);
+    }
+    const buf = Buffer.alloc(4);
+    buf.writeFloatBE(raw, 0);
+    return buf;
+  }
+
+  const rounded = Math.round(raw);
+  if (dataType === 'uint16') {
+    if (rounded < 0 || rounded > 0xffff) {
+      throw new Error(`uint16 写入值越界（raw=${rounded}，允许 0..65535）`);
+    }
+    const buf = Buffer.alloc(2);
+    buf.writeUInt16BE(rounded, 0);
+    return buf;
+  }
+  if (dataType === 'int16') {
+    if (rounded < -32768 || rounded > 32767) {
+      throw new Error(`int16 写入值越界（raw=${rounded}，允许 -32768..32767）`);
+    }
+    const buf = Buffer.alloc(2);
+    buf.writeInt16BE(rounded, 0);
+    return buf;
+  }
+  if (dataType === 'uint32') {
+    if (rounded < 0 || rounded > 0xffffffff) {
+      throw new Error(`uint32 写入值越界（raw=${rounded}，允许 0..4294967295）`);
+    }
+    const buf = Buffer.alloc(4);
+    buf.writeUInt32BE(rounded, 0);
+    return buf;
+  }
+  if (rounded < -2147483648 || rounded > 2147483647) {
+    throw new Error(`int32 写入值越界（raw=${rounded}，允许 -2147483648..2147483647）`);
+  }
+  const buf = Buffer.alloc(4);
+  buf.writeInt32BE(rounded, 0);
+  return buf;
+}
+
+/** 构建 Modbus TCP 写单个保持寄存器请求帧（FC06，12 字节） */
+export function buildWriteSingleRegisterRequest(
+  transactionId: number,
+  unitId: number,
+  address: number,
+  registerBytes: Buffer,
+): Buffer {
+  if (registerBytes.length !== 2) {
+    throw new Error(`FC06 需 2 字节寄存器载荷，收到 ${registerBytes.length}`);
+  }
+  const buf = Buffer.alloc(12);
+  buf.writeUInt16BE(transactionId & 0xffff, 0);
+  buf.writeUInt16BE(0x0000, 2);
+  buf.writeUInt16BE(6, 4);
+  buf.writeUInt8(unitId & 0xff, 6);
+  buf.writeUInt8(6, 7);
+  buf.writeUInt16BE(address & 0xffff, 8);
+  registerBytes.copy(buf, 10, 0, 2);
+  return buf;
+}
+
+/** 构建 Modbus TCP 写多个保持寄存器请求帧（FC16） */
+export function buildWriteMultipleRegistersRequest(
+  transactionId: number,
+  unitId: number,
+  startAddress: number,
+  registerBytes: Buffer,
+): Buffer {
+  if (registerBytes.length === 0 || registerBytes.length % 2 !== 0) {
+    throw new Error(`FC16 寄存器字节长度须为正偶数，收到 ${registerBytes.length}`);
+  }
+  const quantity = registerBytes.length / 2;
+  const pduLen = 6 + registerBytes.length;
+  const buf = Buffer.alloc(7 + pduLen);
+  buf.writeUInt16BE(transactionId & 0xffff, 0);
+  buf.writeUInt16BE(0x0000, 2);
+  buf.writeUInt16BE(1 + pduLen, 4);
+  buf.writeUInt8(unitId & 0xff, 6);
+  buf.writeUInt8(16, 7);
+  buf.writeUInt16BE(startAddress & 0xffff, 8);
+  buf.writeUInt16BE(quantity & 0xffff, 10);
+  buf.writeUInt8(registerBytes.length, 12);
+  registerBytes.copy(buf, 13);
+  return buf;
+}
+
+/** 校验 FC06 / FC16 写寄存器响应帧 */
+export function decodeWriteRegisterResponse(
+  frame: ModbusTcpFrame,
+  expectedFunctionCode: ModbusWriteFunctionCode,
+  expectedAddress: number,
+  expectedValueOrQuantity: number,
+  expectedUnitId?: number,
+): void {
+  if (
+    expectedUnitId !== undefined &&
+    frame.unitId !== expectedUnitId &&
+    frame.unitId !== 0 &&
+    frame.unitId !== 255
+  ) {
+    throw new Error(`Modbus 写响应从站 ID 不匹配：期望 ${expectedUnitId}，实际 ${frame.unitId}`);
+  }
+  const fc = frame.functionCode;
+  if ((fc & 0x80) !== 0) {
+    const exceptionCode = frame.pdu.length >= 2 ? frame.pdu.readUInt8(1) : 0;
+    const reason =
+      MODBUS_EXCEPTION_MESSAGES[exceptionCode] ?? `未知异常码 0x${exceptionCode.toString(16)}`;
+    throw new Error(
+      `Modbus 写异常响应（code=0x${exceptionCode.toString(16).padStart(2, '0')}）：${reason}`,
+    );
+  }
+  if (fc !== expectedFunctionCode) {
+    throw new Error(`Modbus 写响应功能码不匹配：期望 ${expectedFunctionCode}，实际 ${fc}`);
+  }
+  if (frame.pdu.length < 5) {
+    throw new Error('Modbus 写响应 PDU 长度不足');
+  }
+  const respAddress = frame.pdu.readUInt16BE(1);
+  const respField = frame.pdu.readUInt16BE(3);
+  if (respAddress !== expectedAddress || respField !== expectedValueOrQuantity) {
+    throw new Error(
+      `Modbus 写响应确认字段不匹配：addr=${respAddress}(期望 ${expectedAddress}), field=${respField}(期望 ${expectedValueOrQuantity})`,
+    );
+  }
 }
 
 function toFiniteNumber(value: unknown): number | null {

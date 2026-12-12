@@ -1,9 +1,5 @@
 import type { Component } from 'vue';
-import type {
-  WidgetRect,
-  ComponentConfigSchema,
-  ComponentCategory,
-} from '@dt/shared-types';
+import type { WidgetRect, ComponentConfigSchema, ComponentCategory } from '@dt/shared-types';
 
 /**
  * 低代码组件定义。
@@ -22,6 +18,9 @@ export interface WidgetDefinition {
   defaultRect: WidgetRect;
   /** 默认属性取值 */
   defaultProps: Record<string, unknown>;
+  /** 仅供缩略预览，不改变组件被添加到画布时的默认数据。 */
+  previewData?: unknown;
+  previewProps?: Record<string, unknown>;
   /** 属性面板 Schema（驱动自动表单生成） */
   configSchema: ComponentConfigSchema;
   /** Vue 组件（defineAsyncComponent 或直接引用皆可） */

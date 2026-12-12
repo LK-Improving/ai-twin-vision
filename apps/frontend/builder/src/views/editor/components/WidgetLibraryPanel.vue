@@ -4,7 +4,8 @@
  * - 2D 组件：来自 @dt/widgets 的 widgetGroups（按大类分组、可折叠、可搜索）。
  * - 三维组件：来自 GET /components（按 category 分组），可拖拽到画布，双击直接添加。
  */
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import WidgetThumbPreview from '@/components/WidgetThumbPreview.vue';
 import { widgetGroups, type WidgetDefinition } from '@dt/widgets';
 import { useEditorStore } from '@/stores/editor';
 import { encodeDragPayload } from '@/composables/useEditorDnd';
@@ -16,6 +17,35 @@ import IconBase from '@/components/ui/IconBase.vue';
 
 const store = useEditorStore();
 const keyword = ref('');
+const hovering = ref<{ widget: WidgetDefinition; left: number; top: number } | null>(null);
+let hoverDelay: ReturnType<typeof setTimeout> | undefined;
+function hidePreview(): void {
+  clearTimeout(hoverDelay);
+  hovering.value = null;
+}
+function showPreview(event: MouseEvent | FocusEvent, widget: WidgetDefinition): void {
+  hidePreview();
+  const el = event.currentTarget as HTMLElement;
+  hoverDelay = setTimeout(
+    () => {
+      if (!el.isConnected) return;
+      const rect = el.getBoundingClientRect();
+      const width = Math.min(280, window.innerWidth - 16);
+      const left =
+        rect.right + width + 16 <= window.innerWidth
+          ? rect.right + 8
+          : Math.max(8, rect.left - width - 8);
+      hovering.value = {
+        widget,
+        left,
+        top: Math.max(8, Math.min(rect.top, window.innerHeight - 208)),
+      };
+    },
+    event.type === 'focus' ? 0 : 150,
+  );
+}
+watch(keyword, hidePreview);
+onBeforeUnmount(hidePreview);
 
 /** 2D 组件分组（按搜索关键字过滤） */
 const filteredGroups = computed(() => {
@@ -88,7 +118,8 @@ const threeCount = computed(() => threeGroups.value.reduce((n, g) => n + g.widge
 
 const expanded = ref<Record<string, boolean>>({});
 function toggle(key: string): void {
-  expanded.value[key] = !expanded.value[key];
+  hidePreview();
+  expanded.value[key] = expanded.value[key] === false;
 }
 
 function onDragStart(e: DragEvent, payload: { widgetType?: string; componentId?: string }): void {
@@ -126,7 +157,7 @@ function iconPath(def: WidgetDefinition): string {
       <BaseInput v-model:model-value="keyword" placeholder="搜索组件 / 模型" size="sm" clearable />
     </div>
 
-    <div class="library-scroll">
+    <div class="library-scroll" @scroll="hidePreview">
       <!-- 三维组件（数字孪生核心，置顶） -->
       <section v-if="threeGroups.length" class="lib-group">
         <div class="group-head" @click="toggle('3d')">
@@ -172,8 +203,19 @@ function iconPath(def: WidgetDefinition): string {
             :key="w.type"
             class="lib-item"
             draggable="true"
-            :title="`拖拽到画布，或双击添加：${w.name}`"
-            @dragstart="onDragStart($event, { widgetType: w.type })"
+            tabindex="0"
+            role="button"
+            :aria-label="`${w.name}，回车添加`"
+            @mouseenter="showPreview($event, w)"
+            @focus="showPreview($event, w)"
+            @mouseleave="hidePreview"
+            @blur="hidePreview"
+            @keydown.esc.stop="hidePreview"
+            @keydown.enter.prevent="onWidgetDblClick(w)"
+            @dragstart="
+              hidePreview();
+              onDragStart($event, { widgetType: w.type });
+            "
             @dblclick="onWidgetDblClick(w)"
           >
             <svg
@@ -192,10 +234,51 @@ function iconPath(def: WidgetDefinition): string {
 
       <EmptyState v-if="!filteredGroups.length && !threeGroups.length" text="未找到匹配的组件" />
     </div>
+    <Teleport to="body">
+      <aside
+        v-if="hovering"
+        class="widget-hover"
+        :style="{ left: `${hovering.left}px`, top: `${hovering.top}px` }"
+        aria-hidden="true"
+      >
+        <div class="widget-hover__heading">
+          <strong>{{ hovering.widget.name }}</strong>
+          <span>
+            {{ hovering.widget.defaultRect.width }} × {{ hovering.widget.defaultRect.height }}
+          </span>
+        </div>
+        <div class="widget-hover__thumb">
+          <WidgetThumbPreview :widget-type="hovering.widget.type" />
+        </div>
+      </aside>
+    </Teleport>
   </div>
 </template>
 
 <style scoped>
+.widget-hover {
+  position: fixed;
+  z-index: 1200;
+  width: min(280px, calc(100vw - 16px));
+  padding: 8px;
+  box-sizing: border-box;
+  color: #d9ebfc;
+  background: #13253a;
+  border: 1px solid #385777;
+  border-radius: 8px;
+  box-shadow: 0 8px 22px #0005;
+  pointer-events: none;
+}
+.widget-hover__heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+.widget-hover__thumb {
+  height: min(156px, 50vh);
+}
 .library-panel {
   display: flex;
   flex-direction: column;

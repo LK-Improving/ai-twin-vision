@@ -3,9 +3,16 @@ import { computed } from 'vue';
 
 const props = defineProps<{
   config?: Record<string, unknown>;
+  data?: unknown;
 }>();
 
-const text = computed(() => (props.config?.text as string) ?? '');
+const text = computed(() => {
+  const raw = props.data;
+  const value = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).text : raw;
+  return typeof value === 'string' || typeof value === 'number'
+    ? String(value)
+    : ((props.config?.text as string) ?? '');
+});
 const style = computed<Record<string, string>>(() => {
   const c = props.config ?? {};
   const color = (c.color as string) ?? '#cfe8ff';

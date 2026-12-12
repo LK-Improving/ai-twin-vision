@@ -45,12 +45,14 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div class="pointer-events-none fixed left-1/2 top-4 z-[60] flex -translate-x-1/2 flex-col items-center gap-2">
+    <div
+      class="pointer-events-none fixed left-1/2 top-4 z-[60] flex -translate-x-1/2 flex-col items-center gap-2"
+    >
       <TransitionGroup name="toast">
         <div
           v-for="toast in app.toasts"
           :key="toast.id"
-          class="pointer-events-auto flex min-w-[220px] max-w-[90vw] items-center gap-2.5 rounded-xl border border-[#eef2f7] bg-white px-4 py-2.5 shadow-panel"
+          class="pointer-events-none flex min-w-[220px] max-w-[90vw] items-center gap-2.5 rounded-xl border border-[#eef2f7] bg-white px-4 py-2.5 shadow-panel"
         >
           <span
             class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full"
@@ -68,12 +70,17 @@ onBeforeUnmount(() => {
 <style scoped>
 .toast-enter-active,
 .toast-leave-active {
-  transition: all 0.25s ease;
+  transition:
+    opacity 0.25s ease,
+    transform 0.25s ease;
 }
-.toast-enter-from {
-  opacity: 0;
-  transform: translateY(-12px);
+/* 离场时立刻脱离文档流并放弃命中，避免 TransitionGroup 的 FLIP
+   与 transform 抢同一过渡、在低帧率下卡在 leave-from 挡住顶栏按钮。 */
+.toast-leave-active {
+  position: absolute;
+  pointer-events: none;
 }
+.toast-enter-from,
 .toast-leave-to {
   opacity: 0;
   transform: translateY(-12px);

@@ -35,7 +35,10 @@ function wrap<T>(data: T, code = BizCode.SUCCESS, message = 'success'): ApiRespo
   return { code, message, data, timestamp: new Date().toISOString() };
 }
 
-function buildResponse<T>(config: InternalAxiosRequestConfig, payload: ApiResponse<T>): AxiosResponse<ApiResponse<T>> {
+function buildResponse<T>(
+  config: InternalAxiosRequestConfig,
+  payload: ApiResponse<T>,
+): AxiosResponse<ApiResponse<T>> {
   return {
     data: payload,
     status: 200,
@@ -134,7 +137,11 @@ function handle(ctx: MockCtx): ApiResponse<unknown> {
     });
   }
   if (method === 'post' && url === '/auth/refresh') {
-    return wrap({ accessToken: 'mock-access-token', refreshToken: 'mock-refresh-token', expiresIn: 900 });
+    return wrap({
+      accessToken: 'mock-access-token',
+      refreshToken: 'mock-refresh-token',
+      expiresIn: 900,
+    });
   }
   if (method === 'post' && url === '/auth/logout') return wrap(null);
   if (method === 'put' && url === '/auth/password') return wrap(null);
@@ -175,7 +182,9 @@ function handle(ctx: MockCtx): ApiResponse<unknown> {
       const sub = url.replace(`/scenes/${id}`, '');
       if (!sub && method === 'get') {
         const found = mockScenes.find((s) => s.id === id);
-        return found ? wrap(buildSceneDetail(found)) : wrap(null, BizCode.SCENE_NOT_FOUND, '场景不存在');
+        return found
+          ? wrap(buildSceneDetail(found))
+          : wrap(null, BizCode.SCENE_NOT_FOUND, '场景不存在');
       }
       if (!sub && (method === 'put' || method === 'patch')) {
         const found = mockScenes.find((s) => s.id === id);
@@ -210,14 +219,42 @@ function handle(ctx: MockCtx): ApiResponse<unknown> {
         const found = mockScenes.find((s) => s.id === id);
         if (!found) return wrap(null, BizCode.SCENE_NOT_FOUND, '场景不存在');
         const req = body as Record<string, unknown>;
-        const copy = { ...found, id: genId('scene'), name: String(req.name ?? `${found.name}-副本`), description: (req.description as string) ?? found.description, status: 'DRAFT', version: 1, publishVersion: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+        const copy = {
+          ...found,
+          id: genId('scene'),
+          name: String(req.name ?? `${found.name}-副本`),
+          description: (req.description as string) ?? found.description,
+          status: 'DRAFT',
+          version: 1,
+          publishVersion: null,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
         mockScenes.unshift(copy);
         return wrap(copy);
       }
       if (sub === '/versions' && method === 'get') {
         return wrap([
-          { id: genId('v'), sceneId: id, versionNo: 1, version: '1.0.0', changeLog: '初始版本', publishedBy: 'u_1', publishedByName: 'admin', publishedAt: '2025-08-01T08:00:00.000Z' },
-          { id: genId('v'), sceneId: id, versionNo: 2, version: '1.1.0', changeLog: '优化光照', publishedBy: 'u_1', publishedByName: 'admin', publishedAt: '2025-08-20T08:00:00.000Z' },
+          {
+            id: genId('v'),
+            sceneId: id,
+            versionNo: 1,
+            version: '1.0.0',
+            changeLog: '初始版本',
+            publishedBy: 'u_1',
+            publishedByName: 'admin',
+            publishedAt: '2025-08-01T08:00:00.000Z',
+          },
+          {
+            id: genId('v'),
+            sceneId: id,
+            versionNo: 2,
+            version: '1.1.0',
+            changeLog: '优化光照',
+            publishedBy: 'u_1',
+            publishedByName: 'admin',
+            publishedAt: '2025-08-20T08:00:00.000Z',
+          },
         ]);
       }
       const verMatch = sub.match(/^\/versions\/(\d+)\/rollback$/);
@@ -308,7 +345,9 @@ function handle(ctx: MockCtx): ApiResponse<unknown> {
     const id = lastSegment(url, '/templates');
     if (id && method === 'get') {
       const found = mockTemplates.find((t) => t.id === id);
-      return found ? wrap(buildTemplateDetail(found)) : wrap(null, BizCode.TEMPLATE_NOT_FOUND, '模板不存在');
+      return found
+        ? wrap(buildTemplateDetail(found))
+        : wrap(null, BizCode.TEMPLATE_NOT_FOUND, '模板不存在');
     }
   }
 
@@ -359,7 +398,22 @@ function handle(ctx: MockCtx): ApiResponse<unknown> {
     if (id && method === 'delete') return wrap(null);
   }
   if (url === '/model-assets' && method === 'get') {
-    return wrap(paginate(mockModelAssets, Number(params.page) || 1, Number(params.limit) || 20));
+    const keyword = String(params.keyword ?? '')
+      .trim()
+      .toLowerCase();
+    const assetType = String(params.assetType ?? '').trim();
+    const assetTypes = String(params.assetTypes ?? '')
+      .split(',')
+      .map((item) => item.trim().toUpperCase())
+      .filter(Boolean);
+    const filtered = mockModelAssets.filter((asset) => {
+      const nameHit = !keyword || asset.assetName.toLowerCase().includes(keyword);
+      const typeHit = assetType
+        ? asset.assetType === assetType
+        : assetTypes.length === 0 || assetTypes.includes(asset.assetType.toUpperCase());
+      return nameHit && typeHit;
+    });
+    return wrap(paginate(filtered, Number(params.page) || 1, Number(params.limit) || 20));
   }
   if (url === '/model-assets' && method === 'post') {
     const req = body as Record<string, unknown>;
@@ -368,16 +422,37 @@ function handle(ctx: MockCtx): ApiResponse<unknown> {
       assetName: String(req.assetName ?? '未命名资产'),
       assetType: (req.assetType as string) ?? 'GLB',
       fileId: String(req.fileId ?? genId('file')),
-      url: 'https://cdn.example.com/models/mock.glb',
-      thumbnailUrl: null,
-      polygonCount: 0,
-      textureCount: 0,
+      url: String(req.url ?? 'https://cdn.example.com/models/mock.glb'),
+      thumbnailUrl: (req.thumbnailUrl as string | null | undefined) ?? null,
+      boundingBox: (req.boundingBox as (typeof mockModelAssets)[number]['boundingBox']) ?? null,
+      lodLevels: (req.lodLevels as (typeof mockModelAssets)[number]['lodLevels']) ?? null,
+      polygonCount: req.polygonCount == null ? null : Number(req.polygonCount),
+      textureCount: req.textureCount == null ? null : Number(req.textureCount),
       creatorId: 'u_1',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
     mockModelAssets.unshift(item);
     return wrap(item);
+  }
+  {
+    const id = lastSegment(url, '/files/model-assets');
+    if (id && method === 'patch') {
+      const found = mockModelAssets.find((asset) => asset.id === id);
+      if (!found) return wrap(null, BizCode.NOT_FOUND, '资产不存在');
+      const req = body as Record<string, unknown>;
+      if (typeof req.assetName === 'string') found.assetName = req.assetName;
+      if ('thumbnailUrl' in req) found.thumbnailUrl = (req.thumbnailUrl as string | null) ?? null;
+      if ('polygonCount' in req)
+        found.polygonCount = req.polygonCount == null ? null : Number(req.polygonCount);
+      if ('textureCount' in req)
+        found.textureCount = req.textureCount == null ? null : Number(req.textureCount);
+      if ('boundingBox' in req)
+        found.boundingBox = (req.boundingBox as typeof found.boundingBox) ?? null;
+      if ('lodLevels' in req) found.lodLevels = (req.lodLevels as typeof found.lodLevels) ?? null;
+      found.updatedAt = new Date().toISOString();
+      return wrap({ ...found });
+    }
   }
   {
     const id = lastSegment(url, '/model-assets');
@@ -426,7 +501,12 @@ function handle(ctx: MockCtx): ApiResponse<unknown> {
         return wrap(null);
       }
       if (method === 'post' && url.endsWith('/test')) {
-        return wrap({ success: true, message: '连接成功', latency: 18, schemas: ['metrics', 'devices'] });
+        return wrap({
+          success: true,
+          message: '连接成功',
+          latency: 18,
+          schemas: ['metrics', 'devices'],
+        });
       }
     }
   }
@@ -476,7 +556,8 @@ function handle(ctx: MockCtx): ApiResponse<unknown> {
       phone: (req.phone as string) ?? null,
       avatar: null,
       status: 1,
-      roles: (req.roleIds as string[])?.map((rid) => ({ id: rid, roleCode: rid, roleName: rid })) ?? [],
+      roles:
+        (req.roleIds as string[])?.map((rid) => ({ id: rid, roleCode: rid, roleName: rid })) ?? [],
       lastLoginAt: null,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -549,7 +630,9 @@ function handle(ctx: MockCtx): ApiResponse<unknown> {
 }
 
 /** 创建 axios 适配器 */
-export function createMockAdapter(): (config: InternalAxiosRequestConfig) => Promise<AxiosResponse> {
+export function createMockAdapter(): (
+  config: InternalAxiosRequestConfig,
+) => Promise<AxiosResponse> {
   return (config: InternalAxiosRequestConfig) => {
     const ctx = parseCtx(config);
     const payload = handle(ctx);

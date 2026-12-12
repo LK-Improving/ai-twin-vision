@@ -113,6 +113,50 @@ export interface DevicePropertyItem {
   defaultValue: string | null;
 }
 
+/** 受控设备写指令执行状态 */
+export type DeviceCommandStatus = 'PENDING' | 'ACKED' | 'FAILED' | 'TIMEOUT' | 'REJECTED';
+
+/** 受控设备写入值类型 */
+export type DeviceCommandValue = number | boolean;
+
+/** 受控设备属性下发请求 */
+export interface SendDeviceCommandRequest {
+  propertyCode: string;
+  value: DeviceCommandValue;
+  /** 操作原因或工单说明（记入审计） */
+  reason?: string;
+  /** 单次下发超时（毫秒，可选） */
+  timeoutMs?: number;
+}
+
+/** 设备控制指令审计与回执记录（iot_device_command） */
+export interface DeviceCommandItem {
+  id: string;
+  deviceId: string;
+  deviceCode: string;
+  protocol: DeviceProtocol | string;
+  propertyCode: string;
+  targetValue: DeviceCommandValue;
+  previousValue: DeviceCommandValue | null;
+  actualValue: DeviceCommandValue | null;
+  status: DeviceCommandStatus;
+  receiptCode: string | null;
+  receiptMessage: string | null;
+  reason: string | null;
+  operatorId: string;
+  operatorName: string;
+  clientIp: string | null;
+  latencyMs: number | null;
+  requestedAt: string;
+  completedAt: string | null;
+}
+
+/** 设备控制指令审计查询 */
+export interface DeviceCommandQuery extends PageQuery {
+  propertyCode?: string;
+  status?: DeviceCommandStatus;
+}
+
 /** 遥测数据点（iot_device_telemetry，时序） */
 export interface TelemetryPoint {
   deviceId: string;

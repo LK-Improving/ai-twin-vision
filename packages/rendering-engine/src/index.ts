@@ -15,9 +15,19 @@ export type { TwinViewerOptions, TwinEventName, PickResult } from './core/twin-v
 // Ion 短期 endpoint 解析器：应用侧注入，避免长期令牌进浏览器（对账表 D-14）
 export type { IonEndpointResolver } from './cesium/imagery';
 
-export { CoordinateTransform } from './fusion/coordinate';
-export { ModelLoader } from './three/model-loader';
-export type { ModelLoadOptions, ModelFormat } from './three/model-loader';
+export { CoordinateTransform, batchLocalToCartographic } from './fusion/coordinate';
+export { ModelLoader, MODEL_DECODER_PATHS } from './three/model-loader';
+export type { ModelLoadOptions, ModelFormat, ParsedModel } from './three/model-loader';
+export { createModelPreviewSession } from './three/model-preview-session';
+export type {
+  ModelPreviewSession,
+  ModelPreviewSessionOptions,
+  ModelPreviewSourceResult,
+} from './three/model-preview-session';
+export { probeTileset } from './cesium/tileset-probe';
+export type { TilesetProbe } from './cesium/tileset-probe';
+export type { ModelMetrics } from './three/model-metrics';
+export type { ModelBounds } from './three/framing';
 export { LodController } from './three/lod-controller';
 export type { LodDetail } from './three/lod-controller';
 export { PerformanceMonitor } from './perf/monitor';
@@ -27,9 +37,10 @@ export { EffectFactory } from './three/effects';
 export type { EffectType } from './three/effects';
 
 export { OlOverviewMap } from './ol/overview-map';
-export type { OlOverviewMapOptions } from './ol/overview-map';
+export type { OlOverviewMapOptions, OverviewCamera, OverviewView } from './ol/overview-map';
 export {
   extractOverviewPois,
+  prepareOverviewPoiProjection,
   resolvePoiCartographic,
   resolveOverviewBaseTileUrl,
   toOlCoordinate,

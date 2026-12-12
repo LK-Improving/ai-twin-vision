@@ -37,10 +37,34 @@ export interface ModelAssetItem {
   updatedAt?: string;
 }
 
-/** 模型资产查询 */
+/**
+ * GET /api/v1/model-assets 查询。
+ * 分页与搜索沿用 PageQuery：page、limit、sort、keyword。
+ * keyword 在服务端按资产名称做 ILIKE；assetType 精确匹配（3D Tiles 为 3DTILES）。
+ * 创建仍是 POST /api/v1/model-assets，不在 /files 下。
+ */
 export interface ModelAssetQuery extends PageQuery {
   assetType?: string;
+  /** 逗号分隔的类型白名单，用于只列可写入精细模型的格式，且保持服务端分页准确 */
+  assetTypes?: string;
 }
+
+/**
+ * PATCH /api/v1/files/model-assets/:id 请求体。
+ * 字段全部可选：省略表示不修改，传入 0 会写入 0。
+ * thumbnailUrl 必须指向本租户未删除的已上传 PNG。
+ */
+export interface UpdateModelAssetRequest {
+  assetName?: string;
+  thumbnailUrl?: string;
+  lodLevels?: Record<string, string>;
+  boundingBox?: NonNullable<ModelAssetItem['boundingBox']>;
+  polygonCount?: number;
+  textureCount?: number;
+}
+
+/** 与资产库补录客户端使用的名称对齐 */
+export type ModelAssetPatch = UpdateModelAssetRequest;
 
 /** 分片上传初始化请求 */
 export interface InitMultipartUploadRequest {

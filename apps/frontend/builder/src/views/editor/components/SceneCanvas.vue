@@ -10,8 +10,17 @@
  * 注意：TwinViewer 实例保存在组件内（shallowRef），绝不放进 Pinia，避免响应式代理污染 WebGL 对象。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
-import { TwinViewer, type OverviewPoiItem } from '@dt/rendering-engine';
+import { TwinViewer, type OverviewPoiItem, type TwinEventName } from '@dt/rendering-engine';
 import type { Cartographic, SceneComponentInstance, PerfStats } from '@dt/shared-types';
+import {
+  configurePure3D,
+  eventHitsPure3DLayer,
+  fitModel,
+  frameModels,
+  isPure3D,
+  readGroundSnap,
+  readModelState,
+} from '@/views/editor/utils/pure-3d';
 import { useEditorStore } from '@/stores/editor';
 import { storeToRefs } from 'pinia';
 import { useToast } from '@/composables/useToast';
@@ -39,6 +48,8 @@ const {
   canvasOffset,
   showGrid,
   showRuler,
+  interactionMode,
+  hide2DOverlay,
   perfStats,
   page,
 } = storeToRefs(store);
@@ -55,7 +66,8 @@ const resolvedPoiPositions = shallowRef<Map<string, Cartographic>>(new Map());
 let overviewHighlightedPoiId: string | null = null;
 
 function refreshResolvedPoiPositions(): void {
-  resolvedPoiPositions.value = viewer.value?.getResolvedPoiPositions() ?? new Map();
+  resolvedPoiPositions.value =
+    viewer.value?.getResolvedPoiPositions({ attachedOnly: true }) ?? new Map();
 }
 
 const selectedPoiId = computed(() => {
@@ -67,11 +79,12 @@ const selectedPoiId = computed(() => {
 
 function handleOverviewSelectPoi(poi: OverviewPoiItem): void {
   store.selectNodes([poi.id]);
-  const focused = viewer.value?.focusPoi(poi.id, {
-    longitude: poi.longitude,
-    latitude: poi.latitude,
-    height: poi.height,
-  });
+  const focused = viewer.value?.focusPoi(
+    poi.id,
+    { longitude: poi.longitude, latitude: poi.latitude, height: poi.height },
+    undefined,
+    { topDown: true },
+  );
   overviewHighlightedPoiId = focused ? poi.id : null;
 }
 
@@ -83,8 +96,42 @@ function handleCloseOverview(): void {
   }
 }
 
-// 实体签名表，用于增量 diff
+// 实体签名表，用于增量 diff。模型地址单独记录，避免初次加载把每个模型都当成「刚换源」。
 const entitySigs = new Map<string, string>();
+const entityUrls = new Map<string, string>();
+let viewerEpoch = 0;
+let mountedMode = '';
+let bootstrapping = true;
+let initialFramed = false;
+
+function componentModelUrl(component: SceneComponentInstance): string {
+  const config = component.componentConfig ?? {};
+  const url = config.modelUrl ?? config.url;
+  return typeof url === 'string' ? url : '';
+}
+
+function engineMode(): string {
+  return `${store.engineConfig.cesium.enabled !== false}:${store.engineConfig.threejs.enabled !== false}`;
+}
+
+function revealDesignBoard(): void {
+  const root = rootRef.value;
+  if (!root) return;
+  const viewW = root.clientWidth;
+  const viewH = root.clientHeight;
+  if (!viewW || !viewH) return;
+  const boardW = engineConfig.value.canvas?.width ?? 1920;
+  const boardH = engineConfig.value.canvas?.height ?? 1080;
+  const scale = store.canvasScale;
+  const centerX = store.canvasOffset.x + (boardW * scale) / 2;
+  const centerY = store.canvasOffset.y + (boardH * scale) / 2;
+  const margin = 48;
+  const visible =
+    centerX > margin && centerY > margin && centerX < viewW - margin && centerY < viewH - margin;
+  if (visible) return;
+  store.fitScreen(viewW, viewH);
+  void nextTick(() => viewer.value?.resize());
+}
 
 function entitySig(c: SceneComponentInstance): string {
   return JSON.stringify({
@@ -104,17 +151,77 @@ function reconcileEntities(): void {
     if (!current.has(id)) {
       v.removeEntity(id);
       entitySigs.delete(id);
+      entityUrls.delete(id);
+      store.clearModelRuntime(id);
     }
   }
   for (const c of store.components) {
     const s = entitySig(c);
     const existed = entitySigs.has(c.id);
+    const nextUrl = componentModelUrl(c);
+    const prevUrl = entityUrls.get(c.id) ?? '';
     if (!existed || entitySigs.get(c.id) !== s) {
       if (existed) v.updateEntity(c.id, deepClone(c));
       else void v.addEntity(deepClone(c));
       entitySigs.set(c.id, s);
     }
+    if (!bootstrapping && c.componentType === 'MODEL_3D' && nextUrl && nextUrl !== prevUrl) {
+      store.pendingModelFocusId = c.id;
+    }
+    entityUrls.set(c.id, nextUrl);
   }
+}
+
+function focusReadyModel(id: string): void {
+  const current = viewer.value;
+  if (!current) return;
+  if (!store.selectedIds.includes(id) || !store.components.some((item) => item.id === id)) {
+    store.pendingModelFocusId = null;
+    return;
+  }
+  revealDesignBoard();
+  fitModel(current, id);
+  store.pendingModelFocusId = null;
+}
+
+function onEntityReady(payload: { id: string; url?: string; animations?: string[] }): void {
+  store.setModelRuntime(payload.id, {
+    status: 'ready',
+    url: payload.url,
+    reason: undefined,
+    animations: payload.animations ?? [],
+  });
+  if (store.pendingModelFocusId === payload.id) {
+    focusReadyModel(payload.id);
+    return;
+  }
+  if (!initialFramed && isPure3D(store.engineConfig)) {
+    initialFramed = true;
+    revealDesignBoard();
+    if (viewer.value) frameModels(viewer.value);
+  }
+}
+
+function onEntityState(payload: {
+  id: string;
+  status: string;
+  url?: string;
+  reason?: string;
+}): void {
+  store.setModelRuntime(payload.id, {
+    status: payload.status,
+    url: payload.url,
+    reason: payload.reason,
+  });
+}
+
+function onEntityError(payload: { id: string; url?: string; reason?: string }): void {
+  store.setModelRuntime(payload.id, {
+    status: 'error',
+    url: payload.url,
+    reason: payload.reason || '模型加载失败',
+  });
+  if (store.pendingModelFocusId === payload.id) store.pendingModelFocusId = null;
 }
 
 // -------------------------------------------------------------- 引擎事件
@@ -125,16 +232,76 @@ function onPick(res: { entityId?: string }): void {
 function onStats(s: PerfStats): void {
   store.perfStats = s;
 }
+let degradeNotified = false;
 function onDegrade(): void {
+  // applyConfig 会把 LOD 降级档位清零，CI 软渲染会反复触发；同一会话只提示一次
+  if (degradeNotified) return;
+  degradeNotified = true;
   toast.warning('渲染性能不足，已自动降级以保证流畅');
 }
 
 // -------------------------------------------------------------- 配置监听（防抖 300ms）
 const applyConfigDebounced = debounce(() => {
   const v = viewer.value;
-  if (!v) return;
+  if (!v || engineMode() !== mountedMode) return;
   void v.applyConfig(deepClone(store.engineConfig));
 }, 300);
+
+async function mountViewer(): Promise<void> {
+  const container = threeRef.value;
+  if (!container) return;
+  const epoch = ++viewerEpoch;
+  const previous = viewer.value;
+  viewer.value = null;
+  previous?.destroy();
+  degradeNotified = false;
+  entitySigs.clear();
+  entityUrls.clear();
+  store.clearModelRuntime();
+  initialFramed = false;
+  bootstrapping = true;
+  const mode = engineMode();
+  let created: TwinViewer;
+  try {
+    created = await TwinViewer.create({
+      container,
+      config: deepClone(store.engineConfig),
+      resolveIonEndpoint: (assetId) => fetchIonAssetEndpoint(assetId),
+      onError: (detail) => {
+        const msg =
+          detail && typeof detail === 'object' && 'message' in detail
+            ? String((detail as { message?: unknown }).message ?? '')
+            : '';
+        if (msg) toast.error(msg);
+      },
+    });
+  } catch {
+    if (epoch === viewerEpoch) toast.error('三维引擎初始化失败');
+    return;
+  }
+  if (epoch !== viewerEpoch) {
+    created.destroy();
+    return;
+  }
+  viewer.value = created;
+  mountedMode = mode;
+  created.on('click', onPick);
+  created.on('stats', onStats);
+  created.on('degrade', onDegrade);
+  created.on('poi-updated', refreshResolvedPoiPositions);
+  created.on('entity-added', refreshResolvedPoiPositions);
+  created.on('entity-removed', refreshResolvedPoiPositions);
+  created.on('camera-change', (view) => store.setCurrentCamera(view));
+  created.on('entity-ready' as TwinEventName, onEntityReady);
+  created.on('entity-state' as TwinEventName, onEntityState);
+  created.on('entity-error' as TwinEventName, onEntityError);
+  configurePure3D(created, store.engineConfig);
+  if (interactionMode.value === '3d') created.setPointerEnabled(true);
+  reconcileEntities();
+  bootstrapping = false;
+  void created.applyConfig(deepClone(store.engineConfig));
+  created.resize();
+}
 
 // -------------------------------------------------------------- 生命周期
 let resizeObserver: ResizeObserver | null = null;
@@ -148,34 +315,7 @@ onMounted(async () => {
   if (store.canvasScale === 1 && store.canvasOffset.x === 0 && store.canvasOffset.y === 0) {
     store.fitScreen(containerSize.value.width, containerSize.value.height);
   }
-  try {
-    viewer.value = await TwinViewer.create({
-      container: threeRef.value,
-      config: deepClone(store.engineConfig),
-      resolveIonEndpoint: (assetId) => fetchIonAssetEndpoint(assetId),
-      onError: (detail) => {
-        const msg =
-          detail && typeof detail === 'object' && 'message' in detail
-            ? String((detail as { message?: unknown }).message ?? '')
-            : '';
-        if (msg) toast.error(msg);
-      },
-    });
-  } catch (err) {
-    toast.error('三维引擎初始化失败');
-    return;
-  }
-  viewer.value.on('click', onPick);
-  viewer.value.on('stats', onStats);
-  viewer.value.on('degrade', onDegrade);
-  viewer.value.on('poi-updated', refreshResolvedPoiPositions);
-  viewer.value.on('entity-added', refreshResolvedPoiPositions);
-  viewer.value.on('entity-removed', refreshResolvedPoiPositions);
-  viewer.value.on('camera-change', (v) => store.setCurrentCamera(v));
-
-  // 首次把已有组件与配置下发
-  reconcileEntities();
-  void viewer.value.applyConfig(deepClone(store.engineConfig));
+  await mountViewer();
 
   resizeObserver = new ResizeObserver(() => {
     measure();
@@ -190,6 +330,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  viewerEpoch += 1;
   rootRef.value?.removeEventListener('wheel', onWheel);
   window.removeEventListener('keydown', onSpaceDown);
   window.removeEventListener('keyup', onSpaceUp);
@@ -199,7 +340,64 @@ onBeforeUnmount(() => {
 });
 
 watch(engineConfig, applyConfigDebounced, { deep: true });
+watch(engineMode, (mode, previous) => {
+  if (previous !== undefined && mode !== previous) void mountViewer();
+});
+watch(interactionMode, (mode) => {
+  const current = viewer.value;
+  if (!current) return;
+  if (mode === '3d') current.setPointerEnabled(true);
+  else configurePure3D(current, store.engineConfig);
+});
 watch(components, reconcileEntities, { deep: true });
+watch(
+  () => store.modelFocusToken,
+  () => {
+    const id = store.pendingModelFocusId;
+    const current = viewer.value;
+    if (!id || !current) return;
+    if (readModelState(current, id)?.status === 'ready') focusReadyModel(id);
+  },
+);
+watch(
+  () => store.modelSnapToken,
+  () => {
+    const id = store.modelSnapTarget;
+    const current = viewer.value;
+    const component = id ? store.components.find((item) => item.id === id) : undefined;
+    if (!id || !current || !component) return;
+    const snap = readGroundSnap(current, id);
+    if (!snap) {
+      toast.warning('模型尚未就绪，无法贴地');
+      return;
+    }
+    store.updateComponent(
+      id,
+      {
+        position: {
+          ...component.position,
+          position: snap.position,
+          cartographic: snap.cartographic,
+        },
+      },
+      'ground',
+    );
+  },
+);
+watch(
+  () => store.modelRetryToken,
+  () => {
+    const id = store.modelRetryTarget;
+    const current = viewer.value;
+    const component = id ? store.components.find((item) => item.id === id) : undefined;
+    if (!id || !current || !component) return;
+    current.removeEntity(id);
+    entitySigs.delete(id);
+    entityUrls.delete(id);
+    store.pendingModelFocusId = id;
+    void current.addEntity(deepClone(component));
+  },
+);
 watch(
   () => store.selectedIds,
   (ids) => {
@@ -219,6 +417,13 @@ function measure(): void {
 
 // -------------------------------------------------------------- 缩放 / 平移 / 框选
 function onWheel(e: WheelEvent): void {
+  // 3D 视角模式或纯三维层：滚轮留给 3D 相机缩放，不拦截或平移 2D 画布。
+  if (
+    interactionMode.value === '3d' ||
+    eventHitsPure3DLayer(e.target, threeRef.value, store.engineConfig)
+  ) {
+    return;
+  }
   // Ctrl + 滚轮：以鼠标位置为中心缩放
   if (e.ctrlKey) {
     e.preventDefault();
@@ -248,6 +453,13 @@ const pan = useCanvasPan({
 });
 
 function onRootMouseDown(e: MouseEvent): void {
+  // 3D 视角模式或纯三维层：指针交给三维相机旋转/平移/拾取，不触发 2D 框选。
+  if (
+    interactionMode.value === '3d' ||
+    eventHitsPure3DLayer(e.target, threeRef.value, store.engineConfig)
+  ) {
+    return;
+  }
   // 中键或空格 + 左键：平移
   if (e.button === 1 || (spaceDown.value && e.button === 0)) {
     e.preventDefault();
@@ -332,12 +544,10 @@ const drop = useCanvasDrop(rootRef, {
 const canvasW = computed(() => engineConfig.value.canvas?.width ?? 1920);
 const canvasH = computed(() => engineConfig.value.canvas?.height ?? 1080);
 
-/**
- * 设计表面：**不再有固定尺寸**，只是一层跟着 translate/scale 变换的无限坐标层。
- * 子节点按设计坐标绝对定位，写在画布外面的坐标（负坐标、几千像素外）照样能画出来，
- * 最终由 `.scene-canvas` 的 overflow:hidden 在视口边缘裁掉 —— 这就是「无限画布」。
- */
+/** 设计表面尺寸与场景配置一致，并随编辑器视口平移、缩放。 */
 const surfaceStyle = computed<Record<string, string>>(() => ({
+  width: `${canvasW.value}px`,
+  height: `${canvasH.value}px`,
   transform: `translate(${canvasOffset.value.x}px, ${canvasOffset.value.y}px) scale(${canvasScale.value})`,
   transformOrigin: '0 0',
   pointerEvents: 'none',
@@ -368,12 +578,12 @@ const boxStyle = computed<Record<string, string>>(() => ({
     @dragleave="drop.onDragLeave"
     @drop="drop.onDrop"
   >
-    <!-- 固定 1920×1080 画布：三维层作为底板置于画布内，随画布一同缩放/平移，超出部分由 overflow:hidden 裁切 -->
+    <!-- 场景设计画布：三维层和组件随画布一同缩放、平移。 -->
     <div class="design-surface" :style="surfaceStyle">
       <!-- 三维层（Cesium + Three 双引擎画布）作为画布底板，置于 2D 组件之下 -->
       <div ref="threeRef" class="three-layer" />
       <WidgetCanvasLayer @update:guides="(g) => (guides = g)" />
-      <SelectionOverlay :scale="canvasScale" />
+      <SelectionOverlay v-if="interactionMode === '2d' && !hide2DOverlay" :scale="canvasScale" />
       <span class="board-size-label">{{ canvasW }} × {{ canvasH }}</span>
     </div>
 
@@ -407,6 +617,17 @@ const boxStyle = computed<Record<string, string>>(() => ({
     <!-- 二维总览开关与浮窗（关闭即卸载释放 OpenLayers 资源） -->
     <div class="overview-dock" @mousedown.stop @wheel.stop>
       <button
+        v-if="
+          store.selectedNode?.kind === '3D' && store.selectedNode.data.componentType === 'MODEL_3D'
+        "
+        type="button"
+        class="overview-toggle"
+        title="聚焦选中的三维模型"
+        @click="store.requestModelFocus(store.selectedNode.id)"
+      >
+        聚焦模型
+      </button>
+      <button
         type="button"
         class="overview-toggle"
         :class="{ active: showOverview }"
@@ -421,6 +642,7 @@ const boxStyle = computed<Record<string, string>>(() => ({
         v-if="showOverview"
         :components="components"
         :engine-config="engineConfig"
+        :camera="viewer"
         :resolved-positions="resolvedPoiPositions"
         :selected-poi-id="selectedPoiId"
         @select-poi="handleOverviewSelectPoi"
@@ -429,7 +651,13 @@ const boxStyle = computed<Record<string, string>>(() => ({
     </div>
 
     <!-- 缩放提示 -->
-    <div class="canvas-hint">滚轮平移 · Ctrl+滚轮缩放 · 空格拖拽平移 · 拖拽空白框选</div>
+    <div class="canvas-hint">
+      {{
+        interactionMode === '3d'
+          ? '3D 视角模式：左键旋转 · 右键平移 · 滚轮缩放 · 点击拾取三维实体'
+          : '滚轮平移 · Ctrl+滚轮缩放 · 空格拖拽平移 · 拖拽空白框选'
+      }}
+    </div>
   </div>
 </template>
 
@@ -451,10 +679,8 @@ const boxStyle = computed<Record<string, string>>(() => ({
   position: absolute;
   left: 0;
   top: 0;
-  width: 1920px;
-  height: 1080px;
   background-color: #0b1220;
-  border: 1px solid rgba(0, 200, 224, 0.35);
+  outline: 1px solid rgba(0, 200, 224, 0.35);
   box-shadow:
     0 0 0 1px rgba(0, 0, 0, 0.4),
     0 12px 40px rgba(0, 0, 0, 0.55);

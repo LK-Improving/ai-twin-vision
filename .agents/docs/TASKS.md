@@ -57,6 +57,52 @@
 
 **暂不默认纳入首版：**设备写控制、二维与三维双向连续同步、完整场景协同。协议版本与设备、安全策略、地图坐标与底图、协同冲突和离线语义均需在相应切片开始前确认。
 
+## 场景生成与编辑器体验重构 · P1（2026-12-04）
+
+依据[重构设计 v1.0](proposals/2026-12-04-09-48-场景生成与编辑器体验重构设计.md)第 4.2、4.4 节及验收项 6–8。本轮交付组件脚本数据绑定和二维组件预览；沿用场景 `layout` JSON 与现有接口，无数据库迁移或新接口。主要改动在 `packages/shared-types`、`packages/data-processor`、`packages/widgets` 及 `apps/frontend/builder`。
+
+- 前端单测 `pnpm --filter @dt/builder test`：107 项通过，含旧静态绑定、字段映射、脚本限流、跳过重叠执行及停止后不写入。沙箱单测 `pnpm --filter @dt/data-processor test`：21 项通过。`pnpm typecheck`（Windows 下工作区并发设为 1）：通过。
+- Chromium 浏览器回归 `pnpm exec playwright test e2e/scene-p1.spec.ts --project=chromium --no-deps --reporter=list`（`E2E_BASE_URL=http://127.0.0.1:5199`）：3 项通过。覆盖编辑试跑和保存请求、预览和公开访问每秒刷新、非法语法/死循环/网络请求的错误隔离，以及组件卡片、分栏预览、滚出视口卸载和侧栏悬浮。
+- 浏览器使用真实 Vue 页面、渲染器与 Worker，接口响应为固定测试数据，未实测后端发布落库、真实权限/IoT 链路或滚动帧率；上传、真实三维资产与 P2 不在本轮范围内。
+- 审查修复回归：切换模式或插入模板不再清空字段映射；显式删除可同步给在线和稍后加入的协作者，并支持撤销/重做（Pinia/Yjs、模拟传输）。IoT 面板试跑和预览页轮询改用 `GET /devices/:id/properties/latest?propertyCode=…`。上述缺陷已在修前用定向测试复现；修后全仓类型检查通过、前端回归 108 项通过、上述 Chromium 命令 5 项通过。未连接真实 IoT 服务或 Socket.IO 服务端。
+
+## 场景生成与编辑器体验重构 · P2（2026-12-04）
+
+依据[重构设计 v1.0](proposals/2026-12-04-09-48-场景生成与编辑器体验重构设计.md)第 2 节（功能 9–11）、第 4.5–4.6 节及验收项 9–10。已完成浏览器与前后端联调验收，详录见[场景生成与编辑器体验重构-P2验收.md](场景生成与编辑器体验重构-P2验收.md)。
+
+- 联调发现并修复 5 处问题：`SceneService.normalizeLayout()` 与 `editor.ts` `loadScene()` 遗漏 `stateVars` 导致编辑/预览/发布丢失全局变量、`EditorHeader.vue` 模式切换按钮折行截断、`WidgetCanvasLayer.vue` 多余 CSS 闭合括号、`openapi.json` 未同步 P2 DTO 字段。
+- 实测验证：`pnpm openapi:check`（57 路径 / 80 操作一致）、`pnpm typecheck` 全通过、`@dt/builder` 单测 21 文件 111 通过、`@dt/widget-server` AI/Scene 单测 6 套 131 通过（1 跳过）；Playwright 真实联调 `e2e/scene-p2.spec.ts` 1 项通过，回归 `e2e/scene-p1.spec.ts` + `e2e/widget-clipping.spec.ts` 9 项通过。
+- 未验证边界：浏览器联调采用 `planner=rule`，未调用外部真实 LLM / 视觉模型；SwiftShader 软件渲染满载下 `dataScript` 独占 Worker 首次冷启动会触发 1000ms 超时（P2-11 验证 `ctx.vars` 联动时关闭了测试场景的三维引擎）。
+
+## 场景生成与编辑器体验重构 · P3（2026-12-06）
+
+聚焦编辑器与联动体验深化，交付三项能力，详录见[场景生成与编辑器体验重构-P3验收.md](场景生成与编辑器体验重构-P3验收.md)：
+
+- **场景全局变量 `stateVars` 可视化管理与多页/多视角联动**：新增 `StateVarsPanel`（变量增删改、类型切换、多页预设 `activePage`、纳入撤销栈）、`WidgetNode.visibleExpr` 条件显隐（运行态隐藏 / 编辑态半透明角标）、`NavTabs` 自定义 `dt-widget-event` 冒泡与 `EventRuntime` 事件 `payload` 透传 / `SET_VARIABLE` 模板求值，以及 `EventOrchestrationPanel` 一键多页绑定与 `targetId` 修复。
+- **数据面板 CodeMirror 6 替换**：将 `DataBindingPanel` 的 JS 脚本与转换脚本输入框升级为 `@dt/code-editor`（CodeMirror 6，补齐原生 placeholder 与无障碍标签），新增「全局变量」脚本模板，并在面板试跑时注入 `stateVars`。
+- **Worker 沙箱冷启动与预热池优化**：在 `@dt/data-processor` 中通过 `ready` 握手将冷启动初始化保护（`SANDBOX_STARTUP_TIMEOUT = 5000ms`）与脚本执行超时（`1000ms`）解耦，引入纯净预热待命池（`poolSize = 2`，执行完毕一律销毁、仅 `dataScript` 正常成功时异步补新）并在 `PreviewView` 提前 `warmup()`、`EditorView` 卸载/切场景释放，解决三维渲染满载下的首次冷启动误超时且零跨脚本污染。
+- **审查修复与实测验证**：完成独立代码审查并修复 10 项边界缺陷（编辑态实时脚本随 `stateVars` 联动刷新、Yjs 协同清空 `visibleExpr` 同步、容器嵌套 `NavTabs` 事件归属、并发 `refreshScripts` 排队补跑、CodeMirror 切节点撤销与编辑器快捷键冲突、JSON 本地草稿与重名/保留字校验等）。全仓 8 个工程 + `typecheck:e2e` 类型检查通过；`@dt/data-processor` 3 文件 26 项通过、`@dt/builder` 22 文件 120 项通过；Chromium 真实浏览器 E2E（`e2e/scene-p3.spec.ts` + `e2e/scene-p1.spec.ts` + `e2e/widget-clipping.spec.ts`）12 项全部通过（46.2s）。
+
+## 阶段 6：平台能力深度扩展（分支 `feat/platform-extensions`）
+
+> 开发策略：在独立分支 `feat/platform-extensions` 上按切片逐项开发、自测并分提交验收，全部完成后再统一发起 PR 合并。
+
+| 切片 | 主题                                                   | 范围与验收重点                                                                                                                                                                                                         | 状态                                                                                                          |
+| ---- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| 6.1  | MinIO / S3 对象存储落地（D-11）                        | `STORAGE_DRIVER=local \| s3`（兼容 `minio` 别名）双驱动适配器、启动期 Bucket 探活与生产密钥校验、直传/分片流式上传、`/static` 流式代理（含 HTTP Range / `HEAD` / MIME / 历史 `local` 文件兜底）、单测与真实 MinIO 实测 | 已完成，见 [对象存储S3接入验收-阶段6.1.md](对象存储S3接入验收-阶段6.1.md)（2026-12-06）                       |
+| 6.2  | OpenLayers 双向连续同步 + 两级 LOD 调度（D-12 / D-21） | 二维地图与三维相机双向防回环连续同步；`entity-manager` 距离 + 视锥两级可见性/LOD 调度与压测验证                                                                                                                        | 已完成，见下方验收（2026-12-06）                                                                              |
+| 6.3  | 工业 IoT 扩展（设备写控制 + OPC-UA 接入）              | 受控设备属性下发（权限/审计/回执）与 OPC-UA 本地模拟器只读/读写点位接入                                                                                                                                                | 已完成，见 [工业IoT写控制与OPC-UA接入验收-阶段6.3.md](工业IoT写控制与OPC-UA接入验收-阶段6.3.md)（2026-12-07） |
+| 6.4  | Yjs 完整画布结构协同                                   | 2D/3D 节点增删、图层排序、事件编排与 `stateVars` 的 CRDT 并发收敛与撤销语义                                                                                                                                            | 已完成，见 [Yjs完整画布结构协同验收-阶段6.4.md](Yjs完整画布结构协同验收-阶段6.4.md)（2026-12-07）             |
+| 6.5  | 工程化深化（D-20 / D-04）                              | Web Worker 批量坐标转换与遥测聚合；内部 5 个子包独立构建产物与导出契约验证                                                                                                                                             | 已完成，见 [工程化深化验收-阶段6.5.md](工程化深化验收-阶段6.5.md)（含审查修复与复测）                         |
+
+### 6.2 验收记录（2026-12-06）
+
+- **二维总览**：编辑器、预览和公开大屏打开总览后，以 Cesium 地表注视点与每像素米数同步地图中心和比例尺。二维拖动与缩放按帧合并写入，三维复用现有相机事件；程序写入不回传，手势结束后对齐相机裁剪的实际视图。二维保持北向朝上；无 Cesium 时保留独立地图，朝天时保留最后有效视图。总览定位 POI 使用俯视，以免高处 POI 离开地图视野；关闭或更换引擎解绑监听。
+- **两级 LOD**：Three 模型有多档资源时先按相机到包围盒的最近距离选档或剔除，再做视锥检测；单资源模型只做视锥检测。动画、投影物及无法确认可靠静态边界的模型保守可见；POI、地形及流式 3D Tiles 不进入该调度。剔除不改保存状态或图层可见意图；隐藏对象不参与拾取，异步换模返回时重查，不再适用的模型释放引用，粗模失败保留原模型。
+- **实测命令**：`pnpm --workspace-concurrency=1 typecheck`（8 个工作区及 E2E 通过）；`pnpm --filter @dt/rendering-engine test`（8 文件、73 项通过，含 CR 审查修复的视锥同步、大粗模隐藏、换模代次隔离与非北向俯视回归）；`pnpm --filter @dt/builder test`（22 文件、121 项通过，含跨 180° 经线等价视图回归）。2,048 实体的确定性调度用例中，1,536 个模型做距离检测，512 个在距离阶段被剔除，余下含单资源模型共 1,536 个进入视锥检测；相机转向后模型恢复可见。
+- **Chromium**：以 Windows 11、Node 24、Playwright 1.47.2 与关闭 HMR 的本地 Vite（`127.0.0.1:5200`），运行 `pnpm exec playwright test e2e/overview-sync.spec.ts e2e/entity-lod.spec.ts --project=chromium --no-deps --reporter=list`，4 项通过。真实 Cesium/OpenLayers 覆盖三入口、拖动时连续回写、编辑器三维滚轮、高处 POI、关闭重开；321 个实体的 Three/WebGL 压测中，开启调度后 Draw Call 从 241 降至 161、三角面从 2,892 降至 1,292；被剔除对象不可拾取，重新聚焦后可拾取；销毁后测试场景无残留 canvas，2 份被跟踪的几何均释放。
+- **未验证**：浏览器使用固定场景响应、离线椭球与合成 OBJ，不依赖真实业务后端；没有外部地形/瓦片、生产模型或目标设备帧率数据。无 REST、数据库、鉴权、上传和 Socket.IO 契约变更。
+
 ## 每轮交付与下一步
 
 1. 确认用户路径、范围和验收标准，记录修改前基线。

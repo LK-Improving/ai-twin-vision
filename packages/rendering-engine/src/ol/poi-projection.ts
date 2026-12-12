@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { fromLonLat, toLonLat } from 'ol/proj';
+import { fromLonLat, toLonLat } from 'ol/proj.js';
 import type {
   CameraView,
   Cartographic,
@@ -8,7 +8,7 @@ import type {
   SceneLayer,
 } from '@dt/shared-types';
 import { ComponentType } from '@dt/shared-types';
-import { CoordinateTransform } from '../fusion/coordinate';
+import { batchLocalToCartographic, CoordinateTransform } from '../fusion/coordinate';
 
 /** 二维总览地图上展示的 POI 数据结构（与三维场景同源） */
 export interface OverviewPoiItem {
@@ -89,26 +89,24 @@ export function resolvePoiCartographic(
     };
   }
 
-  const local = comp.position?.position;
-  if (
-    local &&
-    anchor &&
-    isValidLonLat(anchor.longitude, anchor.latitude) &&
-    typeof local.x === 'number' &&
-    typeof local.y === 'number' &&
-    typeof local.z === 'number' &&
-    Number.isFinite(local.x) &&
-    Number.isFinite(local.y) &&
-    Number.isFinite(local.z)
-  ) {
-    return CoordinateTransform.localToWgs84(new THREE.Vector3(local.x, local.y, local.z), {
-      longitude: anchor.longitude,
-      latitude: anchor.latitude,
-      height: normalizeHeight(anchor.height),
-    });
-  }
+  const local = localPoiVector(comp);
+  const origin = normalizeCartographic(anchor);
+  return local && origin ? CoordinateTransform.localToWgs84(local, origin) : null;
+}
 
-  return null;
+function normalizeCartographic(carto?: Cartographic): Cartographic | null {
+  if (!carto || !isValidLonLat(carto.longitude, carto.latitude)) return null;
+  return {
+    longitude: carto.longitude,
+    latitude: carto.latitude,
+    height: normalizeHeight(carto.height),
+  };
+}
+
+function localPoiVector(comp: Pick<SceneComponentInstance, 'position'>): THREE.Vector3 | null {
+  const local = comp.position?.position;
+  if (!local || ![local.x, local.y, local.z].every(Number.isFinite)) return null;
+  return new THREE.Vector3(local.x, local.y, local.z);
 }
 
 /**
@@ -119,53 +117,107 @@ export function extractOverviewPois(
   components: readonly SceneComponentInstance[],
   options: ExtractOverviewPoisOptions = {},
 ): OverviewPoiItem[] {
-  const includeHidden = options.includeHidden ?? false;
-  const hiddenLayerIds = new Set<string>();
-  if (options.layers) {
-    for (const layer of options.layers) {
-      if (layer && layer.visible === false) hiddenLayerIds.add(layer.id);
-    }
-  }
-
   const out: OverviewPoiItem[] = [];
-
-  for (const comp of components) {
-    if ((comp.componentType ?? '') !== ComponentType.POI) continue;
-    const layerVisible = !comp.layerId || !hiddenLayerIds.has(comp.layerId);
-    const visible = comp.visible !== false && layerVisible;
-    if (!includeHidden && !visible) continue;
-
-    const resolved = getResolvedPosition(options.resolvedPositions, comp.id);
+  for (const { comp, item } of overviewCandidates(components, options)) {
     const carto =
-      resolved && isValidLonLat(resolved.longitude, resolved.latitude)
-        ? {
-            longitude: resolved.longitude,
-            latitude: resolved.latitude,
-            height: normalizeHeight(resolved.height),
-          }
-        : resolvePoiCartographic(comp, options.anchor);
-    if (!carto) continue;
+      normalizeCartographic(getResolvedPosition(options.resolvedPositions, comp.id)) ??
+      resolvePoiCartographic(comp, options.anchor);
+    if (carto) out.push({ ...item, ...carto });
+  }
+  return out;
+}
 
+type OverviewPoiProjection = (
+  resolvedPositions?: ExtractOverviewPoisOptions['resolvedPositions'],
+) => OverviewPoiItem[];
+
+/** 批量准备静态坐标，模型移动时只需重新合并绑定点的实时坐标。 */
+export function prepareOverviewPoiProjection(
+  components: readonly SceneComponentInstance[],
+  options: Omit<ExtractOverviewPoisOptions, 'resolvedPositions'> = {},
+): OverviewPoiProjection | Promise<OverviewPoiProjection> {
+  const anchor = normalizeCartographic(options.anchor);
+  const localItems: Array<{ id: string; local: THREE.Vector3 }> = [];
+  const entries = overviewCandidates(components, options).map(({ comp, item }) => {
+    const carto = resolvePoiCartographic(comp);
+    if (!carto && anchor) {
+      const local = localPoiVector(comp);
+      if (local) localItems.push({ id: item.id, local });
+    }
+    return { item, carto };
+  });
+  const project =
+    (localPositions: ReadonlyMap<string, Cartographic>): OverviewPoiProjection =>
+    (resolvedPositions) => {
+      const out: OverviewPoiItem[] = [];
+      for (const { item, carto } of entries) {
+        const resolved =
+          normalizeCartographic(getResolvedPosition(resolvedPositions, item.id)) ??
+          carto ??
+          localPositions.get(item.id);
+        if (resolved) out.push({ ...item, ...resolved });
+      }
+      return out;
+    };
+  if (!anchor || !localItems.length) return project(new Map());
+
+  return batchLocalToCartographic(localItems, anchor)
+    .then((rows) => {
+      const positions = new Map<string, Cartographic>();
+      for (const row of rows) {
+        const carto = normalizeCartographic(row.cartographic);
+        if (carto) positions.set(row.id, carto);
+      }
+      return project(positions);
+    })
+    .catch(() => {
+      const positions = new Map<string, Cartographic>();
+      for (const { id, local } of localItems) {
+        try {
+          const carto = normalizeCartographic(CoordinateTransform.localToWgs84(local, anchor));
+          if (carto) positions.set(id, carto);
+        } catch {
+          // 无法解算的单个点不影响同批的其它标注。
+        }
+      }
+      return project(positions);
+    });
+}
+
+function overviewCandidates(
+  components: readonly SceneComponentInstance[],
+  options: Pick<ExtractOverviewPoisOptions, 'includeHidden' | 'layers'>,
+) {
+  const hiddenLayerIds = new Set<string>();
+  for (const layer of options.layers ?? []) {
+    if (layer && layer.visible === false) hiddenLayerIds.add(layer.id);
+  }
+  const out: Array<{
+    comp: SceneComponentInstance;
+    item: Omit<OverviewPoiItem, keyof Cartographic>;
+  }> = [];
+  for (const comp of components) {
+    if (comp.componentType !== ComponentType.POI) continue;
+    const visible = comp.visible !== false && (!comp.layerId || !hiddenLayerIds.has(comp.layerId));
+    if (!options.includeHidden && !visible) continue;
     const cfg = comp.componentConfig ?? {};
     const label =
       typeof cfg.label === 'string' && cfg.label.trim()
         ? cfg.label.trim()
         : comp.name?.trim() || comp.id;
     const color = typeof cfg.color === 'string' && cfg.color.trim() ? cfg.color.trim() : '#00eaff';
-
     out.push({
-      id: comp.id,
-      name: comp.name?.trim() || label,
-      label,
-      color,
-      longitude: carto.longitude,
-      latitude: carto.latitude,
-      height: carto.height,
-      visible,
-      componentId: comp.componentId,
+      comp,
+      item: {
+        id: comp.id,
+        name: comp.name?.trim() || label,
+        label,
+        color,
+        visible,
+        componentId: comp.componentId,
+      },
     });
   }
-
   return out;
 }
 

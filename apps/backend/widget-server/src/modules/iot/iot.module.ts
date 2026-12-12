@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import {
+  DeviceCommandEntity,
   DeviceEntity,
   DevicePropertyEntity,
   DeviceTelemetryEntity,
@@ -9,6 +10,7 @@ import {
 } from './entities';
 import { DeviceService } from './device.service';
 import { DeviceIngestService } from './ingest.service';
+import { DeviceCommandService } from './device-command.service';
 import { DeviceController } from './device.controller';
 import { AlertService } from './alert.service';
 import { AlertController } from './alert.controller';
@@ -26,13 +28,14 @@ import { GatewayModule } from '../gateway/gateway.module';
       DeviceEntity,
       DevicePropertyEntity,
       DeviceTelemetryEntity,
+      DeviceCommandEntity,
       AlertRuleEntity,
       AlertEventEntity,
     ]),
     GatewayModule,
   ],
   controllers: [DeviceController, AlertController],
-  providers: [DeviceService, DeviceIngestService, AlertService],
-  exports: [DeviceService, AlertService],
+  providers: [DeviceService, DeviceIngestService, DeviceCommandService, AlertService],
+  exports: [DeviceService, DeviceCommandService, AlertService],
 })
 export class IotModule {}

@@ -1,15 +1,23 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { TwinViewer, type OverviewPoiItem, type PerfStats } from '@dt/rendering-engine';
+import {
+  TwinViewer,
+  type OverviewPoiItem,
+  type PerfStats,
+  type TwinEventName,
+} from '@dt/rendering-engine';
+import { configurePure3D, frameModels, isPure3D } from '@/views/editor/utils/pure-3d';
 import { WidgetRenderer } from '@dt/widgets';
-import type {
-  AlertTriggeredPayload,
-  Cartographic,
-  SceneDetail,
-  ScreenSnapshot,
-  ScreenTicket,
-  WidgetNode,
+import {
+  resolveDataBindingMode,
+  resolveInitialStateVars,
+  type AlertTriggeredPayload,
+  type Cartographic,
+  type SceneDetail,
+  type ScreenSnapshot,
+  type ScreenTicket,
+  type WidgetNode,
 } from '@dt/shared-types';
 import SpinnerBox from '@/components/ui/SpinnerBox.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
@@ -24,7 +32,7 @@ import { useFullscreen } from '@/composables/useFullscreen';
 import { useToast } from '@/composables/useToast';
 import { EventRuntime } from './runtime/event-runtime';
 import { DataRuntime } from './runtime/data-runtime';
-import { resetScriptSandbox } from '@/sandbox';
+import { getScriptSandbox, resetScriptSandbox } from '@/sandbox';
 
 const route = useRoute();
 const router = useRouter();
@@ -75,7 +83,8 @@ const selectedPoiId = ref<string | null>(null);
 const resolvedPoiPositions = shallowRef<Map<string, Cartographic>>(new Map());
 
 function refreshResolvedPoiPositions(): void {
-  resolvedPoiPositions.value = viewer.value?.getResolvedPoiPositions() ?? new Map();
+  resolvedPoiPositions.value =
+    viewer.value?.getResolvedPoiPositions({ attachedOnly: true }) ?? new Map();
 }
 
 function handleOverviewSelectPoi(poi: OverviewPoiItem): void {
@@ -89,7 +98,7 @@ function handleOverviewSelectPoi(poi: OverviewPoiItem): void {
       height: poi.height,
     },
     1.2,
-    { highlight: alerts.value.length === 0 },
+    { highlight: alerts.value.length === 0, topDown: true },
   );
 }
 
@@ -108,6 +117,7 @@ let offAlert: (() => void) | null = null;
 
 let eventRuntime: EventRuntime | null = null;
 let dataRuntime: DataRuntime | null = null;
+const scriptErrors = ref(new Map<string, string>());
 let resizeObserver: ResizeObserver | null = null;
 let unmounted = false;
 
@@ -260,12 +270,12 @@ async function loadScene(): Promise<void> {
     const detail: RuntimeScene = isPublic.value
       ? await loadPublicSnapshot()
       : await getSceneDetailApi(sceneId.value);
+    if (unmounted) return;
     scene.value = detail;
     progress.value = 40;
 
-    // 初始化页面变量
-    const vars: Record<string, unknown> = {};
-    variables.value = vars;
+    // 初始化页面全局变量（合并 variables 默认值与 stateVars）
+    variables.value = resolveInitialStateVars(detail.layout);
 
     const list = detail.layout?.nodes ?? [];
     rootNodes.value = list;
@@ -274,7 +284,16 @@ async function loadScene(): Promise<void> {
     flatNodes.value.forEach((n) => map.set(n.id, n));
     nodes.value = map;
 
+    // 若场景包含脚本绑定，在三维引擎初始化前提前后台预热隔离 Worker，规避高 CPU 负载下的首次冷启动超时
+    const scriptNodeCount = flatNodes.value.filter(
+      (n) => n.dataBinding && resolveDataBindingMode(n.dataBinding) === 'script',
+    ).length;
+    if (scriptNodeCount > 0) {
+      getScriptSandbox().warmup(Math.min(2, scriptNodeCount));
+    }
+
     await initViewer();
+    if (unmounted) return;
     progress.value = 80;
     initRuntimes();
     progress.value = 100;
@@ -308,6 +327,15 @@ async function initViewer(): Promise<void> {
     return;
   }
   viewer.value = instance;
+  if (isPure3D(scene.value.config)) {
+    configurePure3D(instance, scene.value.config);
+    let framed = false;
+    instance.on('entity-ready' as TwinEventName, () => {
+      if (framed || viewer.value !== instance) return;
+      framed = true;
+      frameModels(instance);
+    });
+  }
 
   // 先并发加载模型/瓦片/特效实体（ModelLoader 已具备同 URL in-flight 去重），
   // 再加载 POI 实体，既显著缩短冷启动耗时，又保证 POI 自动吸附命中已就位的模型包围盒。
@@ -329,7 +357,12 @@ async function initViewer(): Promise<void> {
   }
   for (const comp of poiComps) {
     try {
-      await instance.addEntity(comp);
+      // 引擎会回填经纬度和吸附信息，页面保留场景原始坐标供二维总览批量换算。
+      await instance.addEntity({
+        ...comp,
+        position: { ...comp.position },
+        componentConfig: { ...comp.componentConfig },
+      });
     } catch (err) {
       console.warn('[preview] POI 加载失败', comp.id, err);
     }
@@ -367,6 +400,7 @@ function initRuntimes(): void {
     getVar: (k) => variables.value[k],
     setVar: (k, val) => {
       variables.value = { ...variables.value, [k]: val };
+      dataRuntime?.refreshScripts();
     },
     getVars: () => variables.value,
     nodes: nodes.value,
@@ -381,6 +415,8 @@ function initRuntimes(): void {
         : http.post<T>(url, body),
   });
 
+  dataRuntime?.dispose();
+  scriptErrors.value.clear();
   dataRuntime = new DataRuntime({
     nodes: nodes.value,
     request: <T,>(
@@ -394,6 +430,12 @@ function initRuntimes(): void {
     onChange: (nodeId) => {
       eventRuntime?.fire(nodeId, 'dataChange');
     },
+    onError: (nodeId, err) => {
+      const node = nodes.value.get(nodeId);
+      if (node?.dataBinding?.mode === 'script') scriptErrors.value.set(nodeId, err.message);
+    },
+    onErrorCleared: (nodeId) => scriptErrors.value.delete(nodeId),
+    getVars: () => variables.value,
   });
 
   // 事件绑定来自场景 DSL（biz_scene.layout.events，由编辑器事件编排面板写入）。
@@ -421,7 +463,7 @@ function initRuntimes(): void {
   offAlert?.();
   offAlert = realtime.onAlert(handleAlert);
 
-  dataRuntime.bindAll(flatNodes.value);
+  dataRuntime.bindAll(rootNodes.value);
 }
 
 function onKeydown(e: KeyboardEvent): void {
@@ -481,6 +523,8 @@ async function retry(): Promise<void> {
             <WidgetRenderer
               :node="node"
               runtime
+              :binding-errors="scriptErrors"
+              :state-vars="variables"
               :data="(node.props as Record<string, unknown>).__data"
             />
           </div>
@@ -495,6 +539,8 @@ async function retry(): Promise<void> {
             <WidgetRenderer
               :node="node"
               runtime
+              :binding-errors="scriptErrors"
+              :state-vars="variables"
               :data="(node.props as Record<string, unknown>).__data"
             />
           </div>
@@ -552,6 +598,7 @@ async function retry(): Promise<void> {
       <PoiOverviewPanel
         :components="scene.components ?? []"
         :engine-config="scene.config"
+        :camera="viewer"
         :resolved-positions="resolvedPoiPositions"
         :selected-poi-id="selectedPoiId"
         @select-poi="handleOverviewSelectPoi"

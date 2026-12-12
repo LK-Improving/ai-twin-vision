@@ -339,9 +339,29 @@ export class SceneService {
       }
     }
 
-    const existing = await repo.find({ where: { sceneId } });
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    // 查询含已软删除记录，使协同撤销删除后再次保存可原位恢复同一 ID 而不触发主键冲突
+    const existing = await repo.find({ where: { sceneId }, withDeleted: true });
     const existingMap = new Map(existing.map((item) => [item.id, item]));
     const keepIds = new Set<string>();
+
+    // 对前端新传入的合法 UUID 批量校验是否已被其他场景占用，杜绝跨场景/跨租户越权抢占 ID
+    const candidateNewIds = [
+      ...new Set(
+        components
+          .map((item) => item.id)
+          .filter((id): id is string => Boolean(id && UUID_RE.test(id) && !existingMap.has(id))),
+      ),
+    ];
+    const occupiedOutside = new Set<string>();
+    if (candidateNewIds.length > 0) {
+      const conflicts = await repo.find({
+        where: { id: In(candidateNewIds) },
+        withDeleted: true,
+        select: ['id'],
+      });
+      conflicts.forEach((row) => occupiedOutside.add(row.id));
+    }
 
     for (const [index, item] of components.entries()) {
       if (item.id && existingMap.has(item.id)) {
@@ -355,12 +375,20 @@ export class SceneService {
           sortOrder: item.sortOrder ?? index,
           visible: item.visible ?? target.visible,
           locked: item.locked ?? target.locked,
+          deletedAt: null,
         });
         await repo.save(target);
         keepIds.add(target.id);
       } else {
+        const canPreserveClientId = Boolean(
+          item.id &&
+          UUID_RE.test(item.id) &&
+          !occupiedOutside.has(item.id) &&
+          !keepIds.has(item.id),
+        );
         const created = await repo.save(
           repo.create({
+            ...(canPreserveClientId ? { id: item.id } : {}),
             sceneId,
             componentId: item.componentId,
             name: item.name ?? null,
@@ -373,10 +401,13 @@ export class SceneService {
           }),
         );
         keepIds.add(created.id);
+        existingMap.set(created.id, created);
       }
     }
 
-    const removeIds = existing.filter((item) => !keepIds.has(item.id)).map((item) => item.id);
+    const removeIds = existing
+      .filter((item) => !item.deletedAt && !keepIds.has(item.id))
+      .map((item) => item.id);
     if (removeIds.length > 0) {
       await repo.softDelete({ id: In(removeIds) });
     }
@@ -599,8 +630,8 @@ export class SceneService {
       }
     });
 
-    // 版本回滚后清空协同持久化快照与内存文档，避免旧协同增量覆盖回滚结果
-    await this.collabService?.resetRoom(tenantId, id);
+    // 版本回滚后清空协同持久化快照与内存文档，并通知所有在线成员放弃旧状态重载
+    await this.collabService?.resetRoom(tenantId, id, { reason: 'rollback', versionNo });
 
     this.logger.log(`场景回滚成功 id=${id} → v${versionNo}`);
     return this.detail(tenantId, id);
@@ -670,6 +701,10 @@ export class SceneService {
       nodes: Array.isArray(raw.nodes) ? raw.nodes : [],
       events: Array.isArray(raw.events) ? raw.events : [],
       variables: Array.isArray(raw.variables) ? raw.variables : [],
+      stateVars:
+        raw.stateVars && typeof raw.stateVars === 'object' && !Array.isArray(raw.stateVars)
+          ? raw.stateVars
+          : {},
       initScript: raw.initScript,
     };
   }

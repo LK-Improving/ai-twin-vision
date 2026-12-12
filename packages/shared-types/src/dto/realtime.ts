@@ -36,6 +36,8 @@ export enum RealtimeServerEvent {
   DEVICE_STATUS = 'device:status',
   /** 告警触发推送：AlertTriggeredPayload（Sprint 2 规则引擎启用） */
   ALERT_TRIGGERED = 'alert:triggered',
+  /** 受控设备写指令回执推送：DeviceCommandReceiptPayload（阶段 6.3） */
+  DEVICE_COMMAND_RECEIPT = 'device:command-receipt',
   /** 协同房间初始/重连同步快照：CollabSyncPayload */
   COLLAB_SYNC = 'collab:sync',
   /** 下行 Yjs 增量更新广播：CollabUpdateServerPayload */
@@ -44,6 +46,8 @@ export enum RealtimeServerEvent {
   COLLAB_MEMBERS = 'collab:members',
   /** 协同错误通知（权限不足、只读拦截、场景不存在等）：CollabErrorPayload */
   COLLAB_ERROR = 'collab:error',
+  /** 协同房间重置通知（如版本回滚导致房间状态清空，通知在线端放弃旧状态并重载）：CollabResetPayload */
+  COLLAB_RESET = 'collab:reset',
   /** 服务端错误（如鉴权失败后主动断开前通知） */
   ERROR = 'error',
 }
@@ -95,6 +99,25 @@ export interface AlertTriggeredPayload {
   status: number;
   /** 三维场景表现（flash/highlight/ripple），由 notify_channel.sceneEffect 下发 */
   sceneEffect?: { type: 'FLASH' | 'HIGHLIGHT' | 'RIPPLE'; color?: string; targetId?: string };
+}
+
+/** 设备控制指令回执推送负载 */
+export interface DeviceCommandReceiptPayload {
+  commandId: string;
+  tenantId: string;
+  deviceId: string;
+  deviceCode: string;
+  protocol: string;
+  propertyCode: string;
+  targetValue: number | boolean;
+  actualValue: number | boolean | null;
+  status: 'PENDING' | 'ACKED' | 'FAILED' | 'TIMEOUT' | 'REJECTED';
+  receiptCode: string | null;
+  receiptMessage: string | null;
+  operatorId: string;
+  operatorName: string;
+  latencyMs: number | null;
+  completedAt: string | null;
 }
 
 /** 遥测聚合历史点（降采样结果） */
@@ -194,4 +217,11 @@ export interface CollabErrorPayload {
   sceneId?: string;
   code: CollabErrorCode;
   message: string;
+}
+
+/** 服务端下发协同房间重置通知（版本回滚后强制在线端放弃旧 Y.Doc 并重载场景） */
+export interface CollabResetPayload {
+  sceneId: string;
+  reason: 'rollback';
+  versionNo?: number;
 }

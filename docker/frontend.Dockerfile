@@ -4,16 +4,12 @@ WORKDIR /workspace
 
 RUN corepack enable && corepack prepare pnpm@10.22.0 --activate
 
-COPY pnpm-workspace.yaml package.json .npmrc tsconfig.base.json ./
+COPY pnpm-workspace.yaml pnpm-lock.yaml package.json .npmrc tsconfig.base.json ./
 COPY packages ./packages
 COPY apps/frontend/builder ./apps/frontend/builder
 
-RUN pnpm install --frozen-lockfile=false \
-    --filter @dt/builder... \
- && pnpm --filter @dt/shared-types build \
- && pnpm --filter @dt/rendering-engine build \
- && pnpm --filter @dt/widgets build \
- && pnpm --filter @dt/builder build
+RUN pnpm install --frozen-lockfile --filter @dt/builder... \
+ && pnpm -r --filter @dt/builder... build
 
 # ---------- runtime stage ----------
 FROM nginx:1.27-alpine AS runtime

@@ -54,6 +54,10 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
   ) {}
 
   afterInit(): void {
+    this.collabService.setOnRoomReset((notice) => {
+      this.server?.to(notice.roomKey).emit(RealtimeServerEvent.COLLAB_RESET, notice.payload);
+      this.server?.in(notice.roomKey).socketsLeave(notice.roomKey);
+    });
     this.logger.log('实时推送网关已就绪（/socket.io）');
   }
 
@@ -124,7 +128,13 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     const user = client.data.user as { tenantId: string } | undefined;
     const screen = client.data.screen as { sceneId: string } | undefined;
     const deviceIds = Array.isArray(payload?.deviceIds) ? payload.deviceIds.slice(0, 200) : [];
-    deviceIds.forEach((id) => client.join(this.deviceRoom(user!.tenantId, id)));
+    deviceIds.forEach((id) => {
+      client.join(this.deviceRoom(user!.tenantId, id));
+      // 公开大屏票据仅允许订阅遥测/状态/告警，禁止加入受控写指令回执房间（防泄露操作人与内网点位信息）
+      if (!screen) {
+        client.join(this.deviceCommandRoom(user!.tenantId, id));
+      }
+    });
     // 大屏票据只能订阅票据绑定的场景，避免拿一枚令牌窃听同租户其他场景
     const sceneId = screen ? screen.sceneId : (payload?.sceneId ?? null);
     if (sceneId) client.join(this.sceneRoom(user!.tenantId, sceneId));
@@ -140,7 +150,13 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     @MessageBody() payload: RealtimeSubscribePayload,
   ): void {
     const user = client.data.user as { tenantId: string } | undefined;
-    (payload?.deviceIds ?? []).forEach((id) => client.leave(this.deviceRoom(user!.tenantId, id)));
+    const screen = client.data.screen as { sceneId: string } | undefined;
+    (payload?.deviceIds ?? []).forEach((id) => {
+      client.leave(this.deviceRoom(user!.tenantId, id));
+      if (!screen) {
+        client.leave(this.deviceCommandRoom(user!.tenantId, id));
+      }
+    });
     if (payload?.sceneId) client.leave(this.sceneRoom(user!.tenantId, payload.sceneId));
   }
 
@@ -302,6 +318,14 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       .emit(RealtimeServerEvent.DEVICE_STATUS, payload);
   }
 
+  /** 广播受控设备写指令回执（阶段 6.3；仅推送给已认证用户订阅的独立控制回执房间，隔离公开大屏票据） */
+  broadcastDeviceCommandReceipt(tenantId: string, deviceId: string, payload: unknown): void {
+    if (!this.server) return;
+    this.server
+      .to(this.deviceCommandRoom(tenantId, deviceId))
+      .emit(RealtimeServerEvent.DEVICE_COMMAND_RECEIPT, payload);
+  }
+
   /** 广播告警（设备房间 + 场景房间，Sprint 2 规则引擎调用） */
   broadcastAlert(tenantId: string, sceneIds: string[], payload: Record<string, unknown>): void {
     if (!this.server) return;
@@ -325,6 +349,10 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
 
   private deviceRoom(tenantId: string, deviceId: string): string {
     return `t:${tenantId}:device:${deviceId}`;
+  }
+
+  private deviceCommandRoom(tenantId: string, deviceId: string): string {
+    return `t:${tenantId}:device-cmd:${deviceId}`;
   }
 
   private sceneRoom(tenantId: string, sceneId: string): string {

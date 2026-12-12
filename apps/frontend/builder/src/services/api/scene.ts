@@ -77,7 +77,23 @@ export function generateAiSceneApi(data: GenerateSceneRequest): Promise<Generate
   return http.post<GenerateSceneResult>('/ai/scene/generate', data);
 }
 
-/** 查询 AI 生成任务（L1 同步任务直接返回 DONE） */
+/** 启动进程内异步任务，原同步接口仍然可用。 */
+export function startAiSceneTaskApi(data: GenerateSceneRequest): Promise<AiSceneTaskItem> {
+  return http.post<AiSceneTaskItem>('/ai/scene/tasks', data);
+}
+
+/** 参考图只通过专用 multipart 入口传输，不进入通用静态文件存储。 */
+export function startAiSceneReferenceTaskApi(
+  data: GenerateSceneRequest,
+  image: File,
+): Promise<AiSceneTaskItem> {
+  const form = new FormData();
+  form.append('request', JSON.stringify(data));
+  form.append('image', image);
+  return http.upload<AiSceneTaskItem>('/ai/scene/tasks/reference-image', form);
+}
+
+/** 查询当前用户的任务快照。 */
 export function getAiSceneTaskApi(taskId: string): Promise<AiSceneTaskItem> {
   return http.get<AiSceneTaskItem>(`/ai/scene/tasks/${taskId}`);
 }

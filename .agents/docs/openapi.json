@@ -1785,6 +1785,53 @@
         ]
       }
     },
+    "/api/v1/files/model-assets/{id}": {
+      "patch": {
+        "operationId": "FileController_updateAsset",
+        "summary": "补录或更新 3D 模型资产元信息",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "资产 ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateModelAssetDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "文件与资产"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/files/{id}": {
       "delete": {
         "operationId": "FileController_remove",
@@ -1819,7 +1866,71 @@
       "get": {
         "operationId": "ModelAssetController_list",
         "summary": "获取 3D 模型资产列表",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "description": "页码，从 1 开始",
+            "schema": {
+              "minimum": 1,
+              "default": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "description": "每页条数",
+            "schema": {
+              "minimum": 1,
+              "maximum": 200,
+              "default": 20,
+              "type": "number"
+            }
+          },
+          {
+            "name": "sort",
+            "required": false,
+            "in": "query",
+            "description": "排序字段，前缀 - 表示降序，如 -createdAt",
+            "schema": {
+              "maxLength": 50,
+              "type": "string"
+            }
+          },
+          {
+            "name": "keyword",
+            "required": false,
+            "in": "query",
+            "description": "搜索关键词",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          },
+          {
+            "name": "assetType",
+            "required": false,
+            "in": "query",
+            "description": "资产类型：GLTF/GLB/FBX/OBJ/TILES_3D",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "assetTypes",
+            "required": false,
+            "in": "query",
+            "description": "逗号分隔的资产类型白名单，如 GLB,GLTF,FBX,OBJ；与 assetType 同时存在时以 assetType 为准",
+            "schema": {
+              "maxLength": 120,
+              "pattern": "/^[A-Za-z0-9_]{1,10}(,[A-Za-z0-9_]{1,10})*$/",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -2688,6 +2799,134 @@
         ]
       }
     },
+    "/api/v1/devices/{id}/commands": {
+      "post": {
+        "operationId": "DeviceController_sendCommand",
+        "summary": "下发受控设备写控制指令（权限/审计/回执）",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "设备 ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendDeviceCommandDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "IoT 设备"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "DeviceController_listCommands",
+        "summary": "查询受控设备写指令审计与回执流水",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "设备 ID",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "description": "页码，从 1 开始",
+            "schema": {
+              "minimum": 1,
+              "default": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "description": "每页条数",
+            "schema": {
+              "minimum": 1,
+              "maximum": 200,
+              "default": 20,
+              "type": "number"
+            }
+          },
+          {
+            "name": "sort",
+            "required": false,
+            "in": "query",
+            "description": "排序字段，前缀 - 表示降序，如 -createdAt",
+            "schema": {
+              "maxLength": 50,
+              "type": "string"
+            }
+          },
+          {
+            "name": "keyword",
+            "required": false,
+            "in": "query",
+            "description": "搜索关键词",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          },
+          {
+            "name": "propertyCode",
+            "required": false,
+            "in": "query",
+            "description": "按属性编码筛选",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "IoT 设备"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/alert-rules": {
       "get": {
         "operationId": "AlertController_list",
@@ -2831,7 +3070,7 @@
     "/api/v1/health": {
       "get": {
         "operationId": "HealthController_check",
-        "summary": "健康检查（数据库 + Redis）",
+        "summary": "健康检查（数据库 + Redis + 文件存储）",
         "parameters": [],
         "responses": {
           "200": {
@@ -3034,10 +3273,98 @@
         ]
       }
     },
+    "/api/v1/ai/scene/tasks": {
+      "post": {
+        "operationId": "AiSceneController_startTask",
+        "summary": "启动进程内生成任务（重启不恢复，完成后最多保留一小时，容量不足时提前淘汰）",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerateSceneDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "对话式生成"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ai/scene/tasks/reference-image": {
+      "post": {
+        "operationId": "AiSceneController_startReferenceTask",
+        "summary": "参考图生成受限可编辑画布（按原始比例规划区域，原图不落库，非照片或三维重建）",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "image",
+                  "request"
+                ],
+                "properties": {
+                  "image": {
+                    "type": "string",
+                    "format": "binary"
+                  },
+                  "request": {
+                    "type": "string",
+                    "description": "GenerateSceneDto 的 JSON 字符串"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "对话式生成"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/ai/scene/tasks/{taskId}": {
       "get": {
         "operationId": "AiSceneController_task",
-        "summary": "查询生成任务（L1 同步任务直接返回 DONE）",
+        "summary": "查询当前用户的生成任务及只读布局快照",
         "parameters": [
           {
             "name": "taskId",
@@ -3765,6 +4092,82 @@
           "totalChunks"
         ]
       },
+      "ModelAssetVectorDto": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "z": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "z"
+        ]
+      },
+      "ModelAssetBoundingBoxDto": {
+        "type": "object",
+        "properties": {
+          "min": {
+            "$ref": "#/components/schemas/ModelAssetVectorDto"
+          },
+          "max": {
+            "$ref": "#/components/schemas/ModelAssetVectorDto"
+          }
+        },
+        "required": [
+          "min",
+          "max"
+        ]
+      },
+      "UpdateModelAssetDto": {
+        "type": "object",
+        "properties": {
+          "assetName": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "资产名称"
+          },
+          "thumbnailUrl": {
+            "type": "string",
+            "maxLength": 255,
+            "description": "缩略图地址，必须是本租户已上传 PNG 的 /static 路径"
+          },
+          "lodLevels": {
+            "type": "object",
+            "description": "LOD 层级配置",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "boundingBox": {
+            "description": "包围盒",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ModelAssetBoundingBoxDto"
+              }
+            ]
+          },
+          "polygonCount": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "面数，允许 0"
+          },
+          "textureCount": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "贴图数，允许 0"
+          }
+        }
+      },
       "CreateModelAssetDto": {
         "type": "object",
         "properties": {
@@ -3972,6 +4375,42 @@
           "value"
         ]
       },
+      "SendDeviceCommandDto": {
+        "type": "object",
+        "properties": {
+          "propertyCode": {
+            "type": "string",
+            "maxLength": 100,
+            "description": "目标属性编码（须在设备点位配置中开放 writable）"
+          },
+          "value": {
+            "description": "目标控制值（有限数值或布尔值）",
+            "oneOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 300,
+            "description": "控制原因或工单号（记入审计流水）"
+          },
+          "timeoutMs": {
+            "type": "number",
+            "minimum": 500,
+            "maximum": 30000,
+            "description": "单次写入等待回执超时（毫秒，500~30000）"
+          }
+        },
+        "required": [
+          "propertyCode",
+          "value"
+        ]
+      },
       "GenerateSceneDto": {
         "type": "object",
         "properties": {
@@ -4001,8 +4440,43 @@
             "description": "assetKit 导入策略所需的「已上传文件 id」。\n先用 POST /api/v1/files/upload 把 Studio 导出的 GLB 传到平台，拿到 id 再传入；\n仅当 strategy=assetKit（或显式传该字段）时生效，其他策略忽略。"
           },
           "strategy": {
-            "type": "object",
-            "description": "生成策略，默认 auto。\nL3 的 text3d / gaussianSplat / amapEarth 为第三方服务适配位，\n未配置对应 API_URL / API_KEY 时自动降级为 procedural（不报错）。"
+            "type": "string",
+            "description": "生成策略，默认 auto。\nL3 的 text3d / gaussianSplat / amapEarth 为第三方服务适配位，\n未配置对应 API_URL / API_KEY 时自动降级为 procedural（不报错）。",
+            "enum": [
+              "procedural",
+              "assetKit",
+              "text3d",
+              "gaussianSplat",
+              "amapEarth",
+              "auto",
+              "off"
+            ]
+          },
+          "planner": {
+            "type": "string",
+            "description": "规划方式，默认 llm；rule 为显式规则模板",
+            "enum": [
+              "auto",
+              "off",
+              "llm",
+              "rule"
+            ]
+          },
+          "modelAssetId": {
+            "type": "string",
+            "description": "可选：预选资产库中已有的 3D 模型资产 ID 作为场景中央主体",
+            "maxLength": 64
+          },
+          "modules": {
+            "type": "string",
+            "description": "可选：勾选需要生成的 2D 大屏模块（缺省表示全部启用）",
+            "enum": [
+              "topbar",
+              "kpi",
+              "charts",
+              "alerts",
+              "bottom"
+            ]
           },
           "dryRun": {
             "type": "boolean",

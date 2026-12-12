@@ -54,7 +54,16 @@ export class DeviceService {
 
     if (query.deviceType)
       qb.andWhere('device.device_type = :deviceType', { deviceType: query.deviceType });
-    if (query.protocol) qb.andWhere('device.protocol = :protocol', { protocol: query.protocol });
+    if (query.protocol) {
+      const upperProto = query.protocol.trim().toUpperCase();
+      if (upperProto === 'OPC-UA' || upperProto === 'OPC_UA') {
+        qb.andWhere('UPPER(device.protocol) IN (:...protocols)', {
+          protocols: ['OPC-UA', 'OPC_UA'],
+        });
+      } else {
+        qb.andWhere('UPPER(device.protocol) = :protocol', { protocol: upperProto });
+      }
+    }
     if (query.status !== undefined)
       qb.andWhere('device.status = :status', { status: query.status });
     if (query.keyword) {
@@ -85,13 +94,16 @@ export class DeviceService {
     const dup = await this.deviceRepo.findOne({ where: { tenantId, deviceCode: dto.deviceCode } });
     if (dup) throw new BizException(BizCode.COMMON_DUPLICATE_NAME, '设备编码已存在');
 
+    const rawProto = dto.protocol.trim().toUpperCase();
+    const protocol = rawProto === 'OPC_UA' ? 'OPC-UA' : rawProto;
+
     const saved = await this.deviceRepo.save(
       this.deviceRepo.create({
         tenantId,
         deviceCode: dto.deviceCode,
         deviceName: dto.deviceName,
         deviceType: dto.deviceType,
-        protocol: dto.protocol.trim().toUpperCase(),
+        protocol,
         connectionConfig: dto.connectionConfig,
         status: 0,
       }),

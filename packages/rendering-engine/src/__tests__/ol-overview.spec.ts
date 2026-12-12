@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import * as Cesium from 'cesium';
+import * as THREE from 'three';
 import {
   ComponentType,
   DEFAULT_ENGINE_CONFIG,
@@ -14,7 +15,9 @@ import {
   buildFlyToViewForPoi,
 } from '../ol/poi-projection';
 import { CoordinateTransform } from '../fusion/coordinate';
+import { DEFAULT_VERTICAL_FOV, focusDistance } from '../three/framing';
 import { TwinViewer } from '../core/twin-viewer';
+import { CesiumEngine } from '../cesium/cesium-engine';
 
 function makeComp(overrides: Partial<SceneComponentInstance> = {}): SceneComponentInstance {
   return {
@@ -243,6 +246,59 @@ describe('阶段 5：OpenLayers POI 坐标投影与提取一致性', () => {
     expect(flyToSpy.mock.calls[0][0].latitude).toBeLessThan(31.2304);
   });
 
+  it('flyToEntity 将 Three 模型坐标作为注视中心，Cesium 实体仍使用原有定位', () => {
+    const viewer = new TwinViewer({
+      container: {} as HTMLElement,
+      config: JSON.parse(JSON.stringify(DEFAULT_ENGINE_CONFIG)),
+    });
+    const flyToBoundingSphere = vi.fn();
+    const flyTo = vi.fn();
+    const internal = viewer as unknown as {
+      anchor: { longitude: number; latitude: number; height: number };
+      cesiumEngine: {
+        viewer: {
+          camera: { flyToBoundingSphere: typeof flyToBoundingSphere };
+          flyTo: typeof flyTo;
+        };
+      };
+      entityManager: { register: (entity: unknown) => void };
+    };
+    internal.cesiumEngine = { viewer: { camera: { flyToBoundingSphere }, flyTo } };
+    const object = new THREE.Object3D();
+    object.position.set(100, 200, 30);
+    internal.entityManager.register({
+      id: 'model',
+      instance: makeComp(),
+      engine: 'THREE',
+      threeObject: object,
+      visible: true,
+    });
+    for (const latitude of [0, 39.9, -60]) {
+      internal.anchor = { longitude: 116.4, latitude, height: 10 };
+      viewer.flyToEntity('model', 1);
+      const [sphere, options] = flyToBoundingSphere.mock.calls.at(-1)!;
+      const actual = Cesium.Cartographic.fromCartesian(sphere.center);
+      const expected = CoordinateTransform.localToWgs84(object.position, internal.anchor);
+      expect(Cesium.Math.toDegrees(actual.longitude)).toBeCloseTo(expected.longitude, 7);
+      expect(Cesium.Math.toDegrees(actual.latitude)).toBeCloseTo(expected.latitude, 7);
+      expect(actual.height).toBeCloseTo(expected.height, 2);
+      expect(options.offset.pitch).toBeCloseTo(Cesium.Math.toRadians(-45));
+      expect(sphere.radius).toBeCloseTo(1);
+      expect(options.offset.range).toBeCloseTo(focusDistance(1, DEFAULT_VERTICAL_FOV, 1));
+      expect(options.duration).toBe(1);
+    }
+    const cesiumRef = {};
+    internal.entityManager.register({
+      id: 'cesium',
+      instance: makeComp(),
+      engine: 'CESIUM',
+      cesiumRef,
+      visible: true,
+    });
+    viewer.flyToEntity('cesium', 3);
+    expect(flyTo).toHaveBeenCalledWith(cesiumRef, { duration: 3 });
+  });
+
   it('TwinViewer.clearHighlight 能将未设置初始 billboard.color 的 POI 还原回白色而非永久残留高亮色', () => {
     const viewer = new TwinViewer({
       container: {} as HTMLElement,
@@ -270,5 +326,55 @@ describe('阶段 5：OpenLayers POI 坐标投影与提取一致性', () => {
     viewer.clearHighlight();
     expect(fakeEntity.billboard.color).toEqual(Cesium.Color.WHITE);
     expect(fakeEntity.label.fillColor).toEqual(Cesium.Color.WHITE);
+  });
+
+  it('CesiumEngine.setOverviewView 在非北向垂直俯视时保持原朝向而不跳回正北', () => {
+    const ellipsoid = Cesium.Ellipsoid.WGS84;
+    const camera = new Cesium.Camera({
+      mapProjection: new Cesium.GeographicProjection(ellipsoid),
+      mode: Cesium.SceneMode.SCENE3D,
+      drawingBufferWidth: 800,
+      drawingBufferHeight: 600,
+      canvas: { clientWidth: 800, clientHeight: 600 },
+    } as never);
+    const origin = Cesium.Cartographic.fromDegrees(18.15, 68.04, 0);
+    camera.setView({
+      destination: ellipsoid.cartographicToCartesian(
+        new Cesium.Cartographic(origin.longitude, origin.latitude, 450),
+      ),
+      orientation: { heading: Cesium.Math.toRadians(90), pitch: -Math.PI / 2, roll: 0 },
+    });
+    const engine = new CesiumEngine({
+      container: {} as HTMLElement,
+      config: JSON.parse(JSON.stringify(DEFAULT_ENGINE_CONFIG.cesium)),
+      cesiumBaseUrl: '/cesium/',
+    });
+    const scene = {
+      mode: Cesium.SceneMode.SCENE3D,
+      canvas: { clientWidth: 800, clientHeight: 600 },
+      globe: { ellipsoid, show: false, getHeight: () => 0, pick: () => undefined },
+      requestRender: vi.fn(),
+    };
+    (engine as unknown as { viewer: unknown }).viewer = {
+      camera,
+      scene,
+      isDestroyed: () => false,
+    };
+
+    const before = engine.getOverviewView()!;
+    expect(before).not.toBeNull();
+    expect(
+      engine.setOverviewView(
+        { longitude: 18.25, latitude: 68.04, metersPerPixel: before.metersPerPixel },
+        vi.fn(),
+      ),
+    ).toBe(true);
+
+    expect(Cesium.Math.toDegrees(camera.heading)).toBeCloseTo(90, 2);
+    expect(Cesium.Math.toDegrees(camera.pitch)).toBeCloseTo(-90, 2);
+    const after = engine.getOverviewView()!;
+    expect(after.longitude).toBeCloseTo(18.25, 4);
+    expect(after.latitude).toBeCloseTo(68.04, 4);
+    expect(after.metersPerPixel).toBeCloseTo(before.metersPerPixel, 3);
   });
 });

@@ -206,27 +206,29 @@ const rotateLineStyle = computed<Record<string, string>>(() => ({
           height: singleAbs.height + 'px',
         }"
       >
-        <div
-          v-for="h in HANDLES"
-          :key="h"
-          class="handle"
-          :class="'h-' + h"
-          :style="handleStyle(h, singleAbs)"
-          @mousedown="onResizeDown($event, h, single.data.rect)"
-        />
-        <div class="rotate-line" :style="rotateLineStyle" />
-        <div class="rotate-handle" :style="rotateHandleStyle" @mousedown="onRotateDown($event)">
-          <svg
-            viewBox="0 0 24 24"
-            :width="10 / scale"
-            :height="10 / scale"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-          >
-            <path d="M12 3v9m0 0l-3-3m3 3l3-3" />
-          </svg>
-        </div>
+        <template v-if="!single.data.locked">
+          <div
+            v-for="h in HANDLES"
+            :key="h"
+            class="handle"
+            :class="'h-' + h"
+            :style="handleStyle(h, singleAbs)"
+            @mousedown="onResizeDown($event, h, single.data.rect)"
+          />
+          <div class="rotate-line" :style="rotateLineStyle" />
+          <div class="rotate-handle" :style="rotateHandleStyle" @mousedown="onRotateDown($event)">
+            <svg
+              viewBox="0 0 24 24"
+              :width="10 / scale"
+              :height="10 / scale"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+            >
+              <path d="M12 3v9m0 0l-3-3m3 3l3-3" />
+            </svg>
+          </div>
+        </template>
       </div>
     </template>
   </div>

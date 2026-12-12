@@ -5,6 +5,7 @@
  */
 import type { SceneType } from '../common/enums';
 import type { Cartographic } from './engine';
+import type { WidgetNode } from './lowcode';
 
 /** 生成质量档（对应策略 A/B） */
 export type AiSceneQuality = 'L1' | 'L2';
@@ -17,7 +18,10 @@ export type AiSceneQuality = 'L1' | 'L2';
  * - auto：按可用性自动选择
  */
 export type AiSceneStrategy =
-  'procedural' | 'assetKit' | 'text3d' | 'gaussianSplat' | 'amapEarth' | 'auto';
+  'procedural' | 'assetKit' | 'text3d' | 'gaussianSplat' | 'amapEarth' | 'auto' | 'off';
+
+/** AI 场景可勾选的 2D 大屏功能模块 */
+export type AiSceneModuleKey = 'topbar' | 'kpi' | 'charts' | 'alerts' | 'bottom';
 
 /** POST /api/v1/ai/scene/generate 请求体 */
 export interface GenerateSceneRequest {
@@ -33,6 +37,12 @@ export interface GenerateSceneRequest {
   quality?: AiSceneQuality;
   /** 生成策略，默认 auto（L1 固定走 procedural） */
   strategy?: AiSceneGeneratorStrategy;
+  /** 场景规划方式，默认真实模型；与三维生成策略相互独立 */
+  planner?: 'auto' | 'off' | 'llm' | 'rule';
+  /** 可选：预选资产库中已有的 3D 模型资产 ID 作为中央主体 */
+  modelAssetId?: string;
+  /** 可选：勾选需要生成的 2D 大屏模块（缺省表示全部启用） */
+  modules?: AiSceneModuleKey[];
   /** 只返回 DSL 与统计，不落库（调试/预览用） */
   dryRun?: boolean;
   /**
@@ -45,6 +55,12 @@ export interface GenerateSceneRequest {
   async?: boolean;
   /** 幂等键，60s 内同键返回同一结果（L1 预留） */
   idempotencyKey?: string;
+}
+
+/** POST /api/v1/ai/scene/tasks/reference-image：multipart 的 request 是生成请求 JSON，image 为单张图片二进制；生成受限、可编辑的视觉布局；不存储原图，不进行照片或三维重建。 */
+export interface GenerateSceneReferenceMultipart {
+  request: string;
+  image: Blob;
 }
 
 /** 生成策略别名（与 AiSceneStrategy 一致，便于前后端共用） */
@@ -88,5 +104,9 @@ export interface AiSceneTaskItem {
   /** 0-100 */
   progress: number;
   error?: string;
+  /** 已由后端真实构建的只读画布节点，不代表场景已经保存。 */
+  layoutNodes?: WidgetNode[];
+  /** 与 layoutNodes 同批构建的实际设计尺寸和背景；保存场景 config.canvas 使用相同值。 */
+  canvas?: { width: number; height: number; background: string };
   result?: GenerateSceneResult;
 }

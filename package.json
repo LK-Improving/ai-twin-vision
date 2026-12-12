@@ -33,6 +33,7 @@
     "infra:logs": "docker compose -f docker/docker-compose.dev.yml logs -f",
     "iot:sim": "pnpm --filter @dt/widget-server exec node ../../../docker/iot-simulator.mjs",
     "iot:sim:modbus": "node scripts/modbus-simulator.mjs",
+    "iot:sim:opcua": "node scripts/opcua-simulator.mjs",
     "db:migrate": "pnpm --filter @dt/widget-server migration:run",
     "db:revert": "pnpm --filter @dt/widget-server migration:revert",
     "db:status": "pnpm --filter @dt/widget-server migration:show",

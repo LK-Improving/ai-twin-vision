@@ -1,5 +1,5 @@
 # ---------- build stage ----------
-FROM node:20-alpine AS builder
+FROM node:22-alpine AS builder
 WORKDIR /workspace
 
 RUN corepack enable && corepack prepare pnpm@10.22.0 --activate
@@ -26,7 +26,7 @@ RUN pnpm --filter @dt/shared-types build \
  && node -e "const fs=require('fs'),path=require('path');const walk=(d)=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);if(e.isDirectory())walk(p);else if(p.endsWith('.js')){const s=fs.readFileSync(p,'utf8');const r=s.replace(/require\([\"'](?:\.\.\/)+packages\/shared-types\/dist\/([^\"']+)[\"']\)/g,'require(\"@dt/shared-types/dist/\$1\")');if(r!==s)fs.writeFileSync(p,r);}}};walk('/output/dist');"
 
 # ---------- runtime stage ----------
-FROM node:20-alpine AS runtime
+FROM node:22-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production TZ=Asia/Shanghai
 

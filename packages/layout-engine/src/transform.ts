@@ -4,8 +4,8 @@
  * 说明：入参 dx/dy 一律为「画布设计坐标」增量，屏幕像素 → 画布单位的除法由调用方
  * （Vue 适配层）完成，保证内核可脱离浏览器测试。
  */
-import { clamp, snapToGrid } from './geometry';
-import { GRID, MIN_SIZE, type Point, type Rect, type ResizeHandle } from './types';
+import { clamp, snapToGrid } from './geometry.js';
+import { GRID, MIN_SIZE, type Point, type Rect, type ResizeHandle } from './types.js';
 
 /** 画布容器左上角（屏幕坐标），刻意用结构化类型而非 DOMRect，便于测试与 SSR */
 export interface ContainerOrigin {

@@ -1,6 +1,32 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
-import { IsInt, IsNotEmpty, IsObject, IsOptional, IsString, MaxLength, Min } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import {
+  IsIn,
+  IsInt,
+  IsNotEmpty,
+  IsObject,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+  Validate,
+  ValidatorConstraint,
+  type ValidatorConstraintInterface,
+} from 'class-validator';
+import type { DeviceCommandStatus, DeviceCommandValue } from '@dt/shared-types';
+import { PageQueryDto } from '../../../common/dto/page-query.dto';
+
+@ValidatorConstraint({ name: 'isCommandValue', async: false })
+class IsCommandValueConstraint implements ValidatorConstraintInterface {
+  validate(value: unknown): boolean {
+    return (typeof value === 'number' && Number.isFinite(value)) || typeof value === 'boolean';
+  }
+
+  defaultMessage(): string {
+    return '控制目标值 value 必须为有限数值（number）或布尔值（boolean）';
+  }
+}
 
 /** 创建设备 */
 export class CreateDeviceDto {
@@ -128,4 +154,53 @@ export class TelemetryHistoryQueryDto {
   @IsOptional()
   @IsString()
   interval?: string;
+}
+
+/** 受控设备属性写控制指令（阶段 6.3） */
+export class SendDeviceCommandDto {
+  @ApiProperty({ description: '目标属性编码（须在设备点位配置中开放 writable）' })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  propertyCode: string;
+
+  @ApiProperty({
+    description: '目标控制值（有限数值或布尔值）',
+    oneOf: [{ type: 'number' }, { type: 'boolean' }],
+  })
+  @Validate(IsCommandValueConstraint)
+  value: DeviceCommandValue;
+
+  @ApiPropertyOptional({ description: '控制原因或工单号（记入审计流水）' })
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MaxLength(300)
+  reason?: string;
+
+  @ApiPropertyOptional({ description: '单次写入等待回执超时（毫秒，500~30000）' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(500)
+  @Max(30_000)
+  timeoutMs?: number;
+}
+
+/** 设备写指令审计流水查询 */
+export class DeviceCommandQueryDto extends PageQueryDto {
+  @ApiPropertyOptional({ description: '按属性编码筛选' })
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MaxLength(100)
+  propertyCode?: string;
+
+  @ApiPropertyOptional({
+    description: '按执行状态筛选：PENDING / ACKED / FAILED / TIMEOUT / REJECTED',
+  })
+  @IsOptional()
+  @IsIn(['PENDING', 'ACKED', 'FAILED', 'TIMEOUT', 'REJECTED'])
+  status?: DeviceCommandStatus;
 }

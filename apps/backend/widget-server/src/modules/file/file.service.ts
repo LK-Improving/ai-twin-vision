@@ -1,7 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { In, IsNull, Repository, type QueryDeepPartialEntity } from 'typeorm';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
@@ -17,13 +17,16 @@ import {
 import { FileEntity, ModelAssetEntity } from './entities';
 import { BizException } from '../../common/exceptions/biz.exception';
 import { normalizePage } from '../../common/utils/page.util';
+import { normalizeSafeStorageKey } from './storage/file-storage.interface';
+import { FileStorageService } from './storage/file-storage.service';
+import { resolveStaticContentType } from './storage/static-proxy';
 import type {
   CompleteMultipartDto,
   CreateModelAssetDto,
   InitMultipartDto,
   ModelAssetQueryDto,
+  UpdateModelAssetDto,
 } from './dto/file.dto';
-import { PageQueryDto } from '../../common/dto/page-query.dto';
 
 /** 默认分片大小 5MB */
 const DEFAULT_CHUNK_SIZE = 5 * 1024 * 1024;
@@ -55,26 +58,26 @@ interface UploadTaskMeta {
 }
 
 /**
- * 文件服务：本地磁盘存储（StorageType=LOCAL）。
+ * 文件服务：支持本地持久卷（LOCAL）与 MinIO / S3 兼容对象存储（S3）双驱动。
  *
  * 关键流程：
  * 1. 秒传：md5 命中已存在文件则直接返回，不占用带宽。
- * 2. 分片上传：init → chunk（可乱序/断点续传）→ complete 合并。
+ * 2. 分片上传：init → chunk（可乱序/断点续传）→ complete 合并并流式写入目标存储驱动。
  * 3. 安全：扩展名白名单 + 大小上限 + 路径穿越校验（详见详细设计 3.5）。
- *
- * 说明：MinIO/S3 通道预留了 storageType 字段，接入时替换 writeLocal/readLocal 即可。
  */
 @Injectable()
 export class FileService {
   private readonly logger = new Logger(FileService.name);
-  /** 本地存储根目录 */
+  /** 本地临时根与分片目录（直传与分片均由 FileStorageService 写入最终存储介质） */
   private readonly rootDir: string;
-  /** 分片临时目录 */
   private readonly chunkDir: string;
+  private readonly storage: FileStorageService;
   /** 内存中维护上传任务；生产可迁至 Redis（已具备 RedisService） */
   private readonly tasks = new Map<string, UploadTaskMeta>();
   /** 分片完成状态：uploadId → Set<index> */
   private readonly uploaded = new Map<string, Set<number>>();
+  /** 正在合并的上传任务锁：防止同一 uploadId 并发 complete 互相覆写临时文件 */
+  private readonly completing = new Set<string>();
 
   constructor(
     private readonly config: ConfigService,
@@ -82,12 +85,14 @@ export class FileService {
     private readonly fileRepo: Repository<FileEntity>,
     @InjectRepository(ModelAssetEntity)
     private readonly assetRepo: Repository<ModelAssetEntity>,
+    @Optional() storage?: FileStorageService,
   ) {
     this.rootDir = path.resolve(
       process.cwd(),
       this.config.get<string>('storage.localDir', 'uploads'),
     );
     this.chunkDir = path.join(this.rootDir, '.chunks');
+    this.storage = storage ?? new FileStorageService(config);
     void fsp.mkdir(this.chunkDir, { recursive: true });
   }
 
@@ -122,17 +127,91 @@ export class FileService {
       .replace(/^uploads\//, '');
   }
 
-  /** 防止路径穿越：解析后必须位于 rootDir 目录内 */
-  private resolveSafe(relPath: string): string {
-    const normalized = this.normalizeRelativePath(relPath);
-    const abs = path.resolve(this.rootDir, normalized);
-    const rootWithSep = this.rootDir.endsWith(path.sep)
-      ? this.rootDir
-      : `${this.rootDir}${path.sep}`;
-    if (abs !== this.rootDir && !abs.startsWith(rootWithSep)) {
-      throw new BizException(BizCode.FILE_NOT_FOUND, '非法文件路径');
+  /** 写库失败时回收无人引用的孤儿对象（不误删被其他有效记录共享的内容寻址文件） */
+  private async cleanupOrphanObject(storagePath: string): Promise<void> {
+    try {
+      const ref = await this.fileRepo.findOne({
+        where: { storagePath, deletedAt: IsNull() },
+      });
+      if (!ref) {
+        await this.storage.deleteObject(storagePath);
+      }
+    } catch (err) {
+      this.logger.warn(
+        `孤儿对象清理失败 [${storagePath}]：${err instanceof Error ? err.message : String(err)}`,
+      );
     }
-    return abs;
+  }
+
+  /** 将分片安全合并至临时文件并返回真实内容 MD5 与字节数（完整处理写流错误与背压） */
+  private async mergeChunksToTempFile(
+    uploadTaskDir: string,
+    totalChunks: number,
+    mergedTmp: string,
+  ): Promise<{ realMd5: string; mergedSize: number }> {
+    const hash = crypto.createHash('md5');
+    let mergedSize = 0;
+    const write = fs.createWriteStream(mergedTmp);
+    let streamErr: Error | null = null;
+    const onError = (err: Error) => {
+      streamErr = err;
+    };
+    write.on('error', onError);
+
+    try {
+      for (let i = 0; i < totalChunks; i += 1) {
+        if (streamErr) throw streamErr;
+        const buf = await fsp.readFile(path.join(uploadTaskDir, String(i)));
+        hash.update(buf);
+        mergedSize += buf.length;
+        if (!write.write(buf)) {
+          await new Promise<void>((resolve, reject) => {
+            if (streamErr) {
+              reject(streamErr);
+              return;
+            }
+            const onDrain = () => {
+              cleanup();
+              resolve();
+            };
+            const onErr = (err: Error) => {
+              cleanup();
+              reject(err);
+            };
+            const onClose = () => {
+              cleanup();
+              reject(streamErr ?? new Error('合并写入流提前关闭'));
+            };
+            const cleanup = () => {
+              write.off('drain', onDrain);
+              write.off('error', onErr);
+              write.off('close', onClose);
+            };
+            write.once('drain', onDrain);
+            write.once('error', onErr);
+            write.once('close', onClose);
+          });
+        }
+      }
+      await new Promise<void>((resolve, reject) => {
+        if (streamErr) {
+          reject(streamErr);
+          return;
+        }
+        write.once('error', reject);
+        write.end(() => {
+          write.off('error', reject);
+          resolve();
+        });
+      });
+      return { realMd5: hash.digest('hex'), mergedSize };
+    } catch (err) {
+      write.destroy();
+      await fsp.rm(mergedTmp, { force: true }).catch(() => {});
+      throw err;
+    } finally {
+      write.off('error', onError);
+    }
   }
 
   /** 单文件直传 */
@@ -145,6 +224,8 @@ export class FileService {
     this.assertAllowed(file.originalname, file.size);
     const ext = path.extname(file.originalname).toLowerCase();
     const digest = normalizeDigest(md5, file.buffer);
+    // 物理存储路径始终基于服务端真实内容 MD5（内容寻址），杜绝跨租户伪造 md5 覆写他人对象
+    const contentMd5 = crypto.createHash('md5').update(file.buffer).digest('hex');
 
     // 秒传命中
     const existed = await this.fileRepo.findOne({
@@ -152,24 +233,28 @@ export class FileService {
     });
     if (existed) return this.toFileItem(existed);
 
-    const storagePath = this.buildStoragePath(digest, ext);
-    const abs = this.resolveSafe(storagePath);
-    await fsp.mkdir(path.dirname(abs), { recursive: true });
-    await fsp.writeFile(abs, file.buffer);
+    const storagePath = normalizeSafeStorageKey(this.buildStoragePath(contentMd5, ext));
+    const contentType = resolveStaticContentType(storagePath, file.mimetype);
+    await this.storage.putObject(storagePath, file.buffer, contentType, file.size);
 
-    const saved = await this.fileRepo.save(
-      this.fileRepo.create({
-        tenantId,
-        fileName: file.originalname,
-        fileType: file.mimetype || ext.replace('.', ''),
-        fileSize: String(file.size),
-        storagePath,
-        storageType: 'LOCAL',
-        md5: digest,
-        creatorId: userId,
-      }),
-    );
-    return this.toFileItem(saved);
+    try {
+      const saved = await this.fileRepo.save(
+        this.fileRepo.create({
+          tenantId,
+          fileName: file.originalname,
+          fileType: (file.mimetype || ext.replace('.', '')).slice(0, 50),
+          fileSize: String(file.size),
+          storagePath,
+          storageType: this.storage.type,
+          md5: digest,
+          creatorId: userId,
+        }),
+      );
+      return this.toFileItem(saved);
+    } catch (err) {
+      await this.cleanupOrphanObject(storagePath);
+      throw err;
+    }
   }
 
   /** 初始化分片上传：命中 md5 则直接秒传 */
@@ -242,6 +327,12 @@ export class FileService {
   ): Promise<FileItem> {
     const task = this.tasks.get(dto.uploadId);
     if (!task) throw new BizException(BizCode.FILE_NOT_FOUND, '上传任务不存在或已过期');
+    if (this.completing.has(dto.uploadId)) {
+      throw new BizException(BizCode.COMMON_PARAM_INVALID, '分片正在合并中，请勿重复提交');
+    }
+
+    // 复验最终文件名扩展名，防止 init 与 complete 偷换扩展名绕过白名单
+    const ext = this.assertAllowed(dto.fileName, task.fileSize);
 
     const done = this.uploaded.get(dto.uploadId) ?? new Set<number>();
     const missing: number[] = [];
@@ -255,51 +346,71 @@ export class FileService {
       );
     }
 
-    const ext = path.extname(dto.fileName).toLowerCase();
-    const provided = (dto.md5 || task.md5 || '').trim();
-    // 路径令牌只允许十六进制指纹，非法值改用随机串，避免污染/穿越存储路径
-    const pathToken = isHexFingerprint(provided)
-      ? provided.toLowerCase()
-      : crypto.randomUUID().replace(/-/g, '');
-    const storagePath = this.buildStoragePath(pathToken, ext);
-    const abs = this.resolveSafe(storagePath);
-    await fsp.mkdir(path.dirname(abs), { recursive: true });
+    this.completing.add(dto.uploadId);
+    const uploadTaskDir = path.join(this.chunkDir, dto.uploadId);
+    const mergedTmp = path.join(uploadTaskDir, `__merged_${crypto.randomUUID()}.tmp`);
 
-    // 边合并边算真实 md5，供客户端指纹非法时兜底
-    const hash = crypto.createHash('md5');
-    const write = fs.createWriteStream(abs);
     try {
-      for (let i = 0; i < task.totalChunks; i += 1) {
-        const buf = await fsp.readFile(path.join(this.chunkDir, dto.uploadId, String(i)));
-        hash.update(buf);
-        if (!write.write(buf)) {
-          await new Promise<void>((resolve) => write.once('drain', resolve));
+      const { realMd5, mergedSize } = await this.mergeChunksToTempFile(
+        uploadTaskDir,
+        task.totalChunks,
+        mergedTmp,
+      );
+      // 复验真实合并后体积上限
+      this.assertAllowed(dto.fileName, mergedSize);
+
+      // 物理存储路径始终基于真实内容 MD5（内容寻址），杜绝跨租户伪造 md5 覆盖他人对象
+      const storagePath = normalizeSafeStorageKey(this.buildStoragePath(realMd5, ext));
+      const contentType = resolveStaticContentType(storagePath);
+
+      let readStream: fs.ReadStream | null = null;
+      try {
+        if (mergedSize === 0) {
+          // 0 字节文件直接传空 Buffer，规避 minio SDK size===0 不关闭传入 ReadStream 的 fd 泄漏
+          await this.storage.putObject(storagePath, Buffer.alloc(0), contentType, 0);
+        } else {
+          readStream = fs.createReadStream(mergedTmp);
+          await this.storage.putObject(storagePath, readStream, contentType, mergedSize);
         }
+      } finally {
+        if (readStream && !readStream.destroyed) {
+          await new Promise<void>((resolve) => {
+            readStream!.once('close', resolve);
+            readStream!.destroy();
+          });
+        }
+        await fsp.rm(mergedTmp, { force: true }).catch(() => {});
       }
+
+      const provided = (dto.md5 || task.md5 || '').trim();
+      let saved: FileEntity;
+      try {
+        saved = await this.fileRepo.save(
+          this.fileRepo.create({
+            tenantId,
+            fileName: dto.fileName,
+            fileType: (ext.replace('.', '') || 'bin').slice(0, 50),
+            fileSize: String(mergedSize),
+            storagePath,
+            storageType: this.storage.type,
+            md5: isHexFingerprint(provided) ? provided.toLowerCase() : realMd5,
+            creatorId: userId,
+          }),
+        );
+      } catch (err) {
+        // 写库失败回滚孤儿对象，保留分片目录供客户端重试
+        await this.cleanupOrphanObject(storagePath);
+        throw err;
+      }
+
+      // 仅写库成功后才清理分片目录与任务态
+      await fsp.rm(uploadTaskDir, { recursive: true, force: true }).catch(() => {});
+      this.tasks.delete(dto.uploadId);
+      this.uploaded.delete(dto.uploadId);
+      return this.toFileItem(saved);
     } finally {
-      await new Promise<void>((resolve, reject) => {
-        write.end((err?: Error | null) => (err ? reject(err) : resolve()));
-      });
+      this.completing.delete(dto.uploadId);
     }
-
-    // 合并完成即清理分片目录
-    await fsp.rm(path.join(this.chunkDir, dto.uploadId), { recursive: true, force: true });
-    this.tasks.delete(dto.uploadId);
-    this.uploaded.delete(dto.uploadId);
-
-    const saved = await this.fileRepo.save(
-      this.fileRepo.create({
-        tenantId,
-        fileName: dto.fileName,
-        fileType: task.fileName ? ext.replace('.', '') : 'bin',
-        fileSize: String(task.fileSize),
-        storagePath,
-        storageType: 'LOCAL',
-        md5: isHexFingerprint(provided) ? provided.toLowerCase() : hash.digest('hex'),
-        creatorId: userId,
-      }),
-    );
-    return this.toFileItem(saved);
   }
 
   /** 删除文件（软删除，物理文件保留以便审计追溯） */
@@ -313,7 +424,7 @@ export class FileService {
 
   async paginateAssets(
     tenantId: string,
-    query: ModelAssetQueryDto & PageQueryDto,
+    query: ModelAssetQueryDto,
   ): Promise<PageResult<ModelAssetItem>> {
     const { page, limit, skip } = normalizePage(query);
     const qb = this.assetRepo
@@ -323,6 +434,17 @@ export class FileService {
 
     if (query.assetType) {
       qb.andWhere('asset.asset_type = :assetType', { assetType: query.assetType });
+    } else if (query.assetTypes) {
+      const types = Array.from(
+        new Set(
+          query.assetTypes
+            .split(',')
+            .map((item) => item.trim().toUpperCase())
+            .filter((item) => item.length > 0),
+        ),
+      );
+      if (types.length > 0)
+        qb.andWhere('asset.asset_type IN (:...assetTypes)', { assetTypes: types });
     }
     if (query.keyword) {
       qb.andWhere('asset.asset_name ILIKE :kw', { kw: `%${query.keyword}%` });
@@ -374,6 +496,141 @@ export class FileService {
     const asset = await this.assetRepo.findOne({ where: { id, tenantId } });
     if (!asset) throw new BizException(BizCode.FILE_NOT_FOUND);
     await this.assetRepo.softDelete({ id });
+  }
+
+  /**
+   * 补录已有资产的名称、缩略图、包围盒、面数、贴图数或 LOD。
+   * 用带租户和软删条件的部分 UPDATE，只写 dto 里明确出现的字段（含 0），
+   * 避免读改写把并发请求刚更新的列盖回去。空 dto 只读回。
+   */
+  async updateAsset(
+    tenantId: string,
+    id: string,
+    dto: UpdateModelAssetDto,
+  ): Promise<ModelAssetItem> {
+    const patch: {
+      assetName?: string;
+      thumbnail?: string;
+      lodLevels?: Record<string, string>;
+      boundingBox?: Record<string, unknown>;
+      polygonCount?: number;
+      textureCount?: number;
+      updatedAt?: Date;
+    } = {};
+    if (dto.assetName !== undefined) patch.assetName = dto.assetName;
+    if (dto.thumbnailUrl !== undefined) {
+      const thumbnailUrl = dto.thumbnailUrl.trim();
+      await this.assertOwnedPng(tenantId, thumbnailUrl);
+      patch.thumbnail = thumbnailUrl;
+    }
+    if (dto.lodLevels !== undefined) {
+      this.assertLodLevels(dto.lodLevels);
+      patch.lodLevels = dto.lodLevels;
+    }
+    if (dto.boundingBox !== undefined) {
+      const axes = ['x', 'y', 'z'] as const;
+      for (const axis of axes) {
+        if (!(dto.boundingBox.min[axis] <= dto.boundingBox.max[axis])) {
+          throw new BizException(BizCode.COMMON_PARAM_INVALID, '包围盒 min 不能大于 max');
+        }
+      }
+      patch.boundingBox = {
+        min: { ...dto.boundingBox.min },
+        max: { ...dto.boundingBox.max },
+      };
+    }
+    if (dto.polygonCount !== undefined) patch.polygonCount = dto.polygonCount;
+    if (dto.textureCount !== undefined) patch.textureCount = dto.textureCount;
+
+    if (Object.keys(patch).length > 0) {
+      patch.updatedAt = new Date();
+      const result = await this.assetRepo
+        .createQueryBuilder()
+        .update(ModelAssetEntity)
+        .set(patch as QueryDeepPartialEntity<ModelAssetEntity>)
+        .where('id = :id', { id })
+        .andWhere('tenant_id = :tenantId', { tenantId })
+        .andWhere('deleted_at IS NULL')
+        .execute();
+      if (!result.affected) throw new BizException(BizCode.FILE_NOT_FOUND);
+    }
+
+    const asset = await this.findActiveAsset(tenantId, id);
+    if (!asset) throw new BizException(BizCode.FILE_NOT_FOUND);
+    const file = await this.fileRepo.findOne({
+      where: { id: asset.fileId, tenantId, deletedAt: IsNull() },
+    });
+    return this.toAssetItem(asset, file);
+  }
+
+  /** 查询本租户未软删的单个模型资产（含真实文件静态 URL），不存在返回 null。 */
+  async findModelAssetById(tenantId: string, id: string): Promise<ModelAssetItem | null> {
+    const asset = await this.findActiveAsset(tenantId, id);
+    if (!asset) return null;
+    const file = await this.fileRepo.findOne({
+      where: { id: asset.fileId, tenantId, deletedAt: IsNull() },
+    });
+    return this.toAssetItem(asset, file);
+  }
+
+  /** 只命中当前租户且未软删的资产。 */
+  private async findActiveAsset(tenantId: string, id: string): Promise<ModelAssetEntity | null> {
+    return this.assetRepo
+      .createQueryBuilder('asset')
+      .where('asset.id = :id', { id })
+      .andWhere('asset.tenant_id = :tenantId', { tenantId })
+      .andWhere('asset.deleted_at IS NULL')
+      .getOne();
+  }
+
+  /** 缩略图必须来自本租户未删除的 PNG 上传记录，拒绝外链与路径穿越。 */
+  private async assertOwnedPng(tenantId: string, thumbnailUrl: string): Promise<void> {
+    const prefix = (process.env.UPLOAD_URL_PREFIX ?? '/static').replace(/\/+$/, '');
+    const value = thumbnailUrl.trim();
+    const invalid = new BizException(
+      BizCode.COMMON_PARAM_INVALID,
+      '缩略图必须是本租户已上传的 PNG',
+    );
+    if (!value.startsWith(`${prefix}/`) || /[?#\\]/.test(value) || value.includes('..')) {
+      throw invalid;
+    }
+    const rel = value.slice(prefix.length + 1);
+    const segments = rel.split('/');
+    if (
+      !rel.toLowerCase().endsWith('.png') ||
+      segments.some((segment) => segment.length === 0 || segment === '.' || segment === '..')
+    ) {
+      throw invalid;
+    }
+    const file = await this.fileRepo.findOne({
+      where: [
+        { tenantId, storagePath: rel, deletedAt: IsNull() },
+        { tenantId, storagePath: `uploads/${rel}`, deletedAt: IsNull() },
+      ],
+    });
+    const fileType = (file?.fileType ?? '').toLowerCase();
+    const fileName = (file?.fileName ?? '').toLowerCase();
+    if (!file || (!fileType.includes('png') && !fileName.endsWith('.png'))) {
+      throw invalid;
+    }
+  }
+
+  private assertLodLevels(levels: Record<string, string>): void {
+    const entries = Object.entries(levels);
+    if (entries.length > 12) {
+      throw new BizException(BizCode.COMMON_PARAM_INVALID, 'LOD 配置过多');
+    }
+    for (const [key, value] of entries) {
+      if (
+        !/^[A-Za-z0-9_-]{1,32}$/.test(key) ||
+        typeof value !== 'string' ||
+        value.length === 0 ||
+        value.length > 1000 ||
+        value.includes('..')
+      ) {
+        throw new BizException(BizCode.COMMON_PARAM_INVALID, 'LOD 配置不合法');
+      }
+    }
   }
 
   // ---------- 内部工具 ----------

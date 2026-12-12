@@ -9,6 +9,7 @@
  * 纵深防御（不依赖单一层）：
  * 1. 启动前闭包保留沙箱基础设施必需引用（postMessage / setTimeout / JSON / Function）；
  * 2. 锁死 Function / AsyncFunction / GeneratorFunction / AsyncGeneratorFunction 的 constructor，
+ *    cspell:disable-next-line
  *    切断 `(() => {})['con'+'structor']` 等原型链逃逸；
  * 3. 冻结内建对象与原型（Object.prototype / Array.prototype 等），杜绝共享 Worker 跨脚本污染；
  * 4. 沿 `self` 及其原型链硬删除/锁死所有网络、存储、次级上下文与通道 API；
@@ -224,10 +225,24 @@ export function sandboxWorkerMain(allowlistItems: readonly string[]): void {
   // 注：严格模式下形参名不可为 `eval`，`eval` 由下方全局锁死与静态守卫共同阻断
   const paramShadowNames = SHADOWED_GLOBALS.filter((name) => name !== 'eval');
   const argNames = ['data', 'ctx', 'console', 'sleep', ...paramShadowNames];
+
+  function formatDate(ts: number, format = 'YYYY-MM-DD HH:mm:ss'): string {
+    const date = new Date(ts);
+    if (!Number.isFinite(date.getTime())) throw new _TypeError('时间戳无效');
+    const fields: Record<string, string> = {
+      YYYY: String(date.getFullYear()).padStart(4, '0'),
+      MM: String(date.getMonth() + 1).padStart(2, '0'),
+      DD: String(date.getDate()).padStart(2, '0'),
+      HH: String(date.getHours()).padStart(2, '0'),
+      mm: String(date.getMinutes()).padStart(2, '0'),
+      ss: String(date.getSeconds()).padStart(2, '0'),
+    };
+    return format.replace(/YYYY|MM|DD|HH|mm|ss/g, (token) => fields[token]);
+  }
   const shadowedArgs = paramShadowNames.map(() => undefined);
 
   function compileAndRun(
-    kind: 'transform' | 'expression' | 'script',
+    kind: 'transform' | 'dataScript' | 'expression' | 'script',
     code: string,
     data: unknown,
     ctx: unknown,
@@ -236,13 +251,42 @@ export function sandboxWorkerMain(allowlistItems: readonly string[]): void {
   ): Promise<unknown> {
     const statement = kind === 'expression' ? `return (${code});` : code;
     const body = `"use strict"; return (async function () {\n${statement}\n}).call(undefined);`;
-    const factory = new _Function(...argNames, body) as (...args: unknown[]) => Promise<unknown>;
-    return factory(data, ctx, consoleObj, sleepFn, ...shadowedArgs);
+    try {
+      if (kind === 'dataScript') {
+        const snapshot = data as { now: number; prev?: unknown; vars?: Record<string, unknown> };
+        const frozenVars = _ObjectFreeze(
+          snapshot.vars && typeof snapshot.vars === 'object' ? { ...snapshot.vars } : {},
+        );
+        const context = _ObjectFreeze({
+          now: snapshot.now,
+          prev: snapshot.prev,
+          vars: frozenVars,
+          formatDate,
+        });
+        const factory = new _Function(
+          'ctx',
+          'formatDate',
+          'console',
+          ...paramShadowNames,
+          body,
+        ) as (...args: unknown[]) => Promise<unknown>;
+        return factory(context, formatDate, consoleObj, ...shadowedArgs).catch((err: unknown) => {
+          const line = err instanceof _Error ? /<anonymous>:(\d+):\d+/.exec(err.stack ?? '') : null;
+          throw line && Number(line[1]) > 3
+            ? new _Error(`第 ${Number(line[1]) - 3} 行：${describeError(err)}`)
+            : err;
+        });
+      }
+      const factory = new _Function(...argNames, body) as (...args: unknown[]) => Promise<unknown>;
+      return factory(data, ctx, consoleObj, sleepFn, ...shadowedArgs);
+    } catch (err) {
+      return _Promise.reject(err);
+    }
   }
 
   async function execute(req: {
     id: number;
-    kind: 'transform' | 'expression' | 'script';
+    kind: 'transform' | 'dataScript' | 'expression' | 'script';
     code: string;
     data?: unknown;
     variables?: Record<string, unknown>;
@@ -275,7 +319,7 @@ export function sandboxWorkerMain(allowlistItems: readonly string[]): void {
         req.kind,
         req.code,
         req.data,
-        buildCtx(req.id, variables),
+        req.kind === 'dataScript' ? undefined : buildCtx(req.id, variables),
         consoleObj,
         sleepFn,
       );
@@ -313,7 +357,7 @@ export function sandboxWorkerMain(allowlistItems: readonly string[]): void {
     if (msg.type === 'execute') {
       const req = msg as unknown as {
         id: number;
-        kind: 'transform' | 'expression' | 'script';
+        kind: 'transform' | 'dataScript' | 'expression' | 'script';
         code: string;
         data?: unknown;
         variables?: Record<string, unknown>;
@@ -384,6 +428,15 @@ export function sandboxWorkerMain(allowlistItems: readonly string[]): void {
     TypeError,
     RangeError,
     Symbol,
+    Reflect,
+    typeof Intl !== 'undefined' ? Intl : undefined,
+    typeof URL !== 'undefined' ? URL : undefined,
+    typeof URL !== 'undefined' ? URL.prototype : undefined,
+    typeof ArrayBuffer !== 'undefined' ? ArrayBuffer : undefined,
+    typeof ArrayBuffer !== 'undefined' ? ArrayBuffer.prototype : undefined,
+    typeof Uint8Array !== 'undefined' ? Uint8Array : undefined,
+    typeof Uint8Array !== 'undefined' ? Uint8Array.prototype : undefined,
+    typeof performance !== 'undefined' ? performance : undefined,
   ];
   for (const item of intrinsicsToFreeze) {
     safeFreeze(item);

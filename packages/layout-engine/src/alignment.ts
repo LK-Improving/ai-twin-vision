@@ -6,8 +6,8 @@
  * 2. 同轴同位置的参考线去重（`axis:position` 标签，保留 1 位小数）；
  * 3. 只改 x/y，不改 width/height。
  */
-import { rectEdges } from './geometry';
-import { SNAP_DISTANCE, type AlignResult, type GuideLine, type Rect } from './types';
+import { rectEdges } from './geometry.js';
+import { SNAP_DISTANCE, type AlignResult, type GuideLine, type Rect } from './types.js';
 
 type Axis = 'x' | 'y';
 type EdgeKey = 'left' | 'cx' | 'right' | 'top' | 'cy' | 'bottom';

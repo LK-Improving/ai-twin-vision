@@ -48,8 +48,13 @@ export interface ComponentConfigSchema {
   dataFields?: Array<{ key: string; label: string; type: string; required?: boolean }>;
 }
 
+export type DataBindingMode = 'static' | 'script' | 'dataSource' | 'device';
+
 /** 数据绑定：把数据源字段映射到组件属性 */
 export interface DataBinding {
+  mode?: DataBindingMode;
+  /** 在隔离 Worker 内产生数据，只在 script 模式生效 */
+  script?: string;
   /** 数据源 ID */
   dataSourceId?: string;
   /** IoT 设备 + 属性 */
@@ -59,13 +64,21 @@ export interface DataBinding {
   staticData?: unknown;
   /** 字段映射：组件字段 → 数据字段路径（支持 a.b[0].c） */
   fieldMap?: Record<string, string>;
-  /** 刷新间隔（ms），0 表示仅推送驱动 */
+  /** 刷新间隔（ms）；脚本为 0 时只运行一次，正值最短 200ms；设备为 0 时不轮询 */
   refreshInterval?: number;
   /**
    * 数据后处理脚本（在 Worker 沙箱内执行，入参 data，返回处理后的数据）。
    * 超时或报错时回退原始数据，不阻断其余节点刷新。
    */
   transformScript?: string;
+}
+
+/** 显式模式优先；历史数据按设备、数据源、静态数据的顺序推断。 */
+export function resolveDataBindingMode(binding?: DataBinding): DataBindingMode {
+  return (
+    binding?.mode ??
+    (binding?.deviceId ? 'device' : binding?.dataSourceId ? 'dataSource' : 'static')
+  );
 }
 
 /** 事件动作类型 */
@@ -134,6 +147,8 @@ export interface WidgetNode {
   /** 数据绑定 */
   dataBinding?: DataBinding;
   visible?: boolean;
+  /** 条件显隐表达式（基于 stateVars，如 `activePage === '环保监管'` 或 `{{ activeTab === 1 }}`） */
+  visibleExpr?: string;
   locked?: boolean;
   /** 容器类组件的子节点 */
   children?: WidgetNode[];
@@ -155,8 +170,32 @@ export interface PageSchema {
   nodes: WidgetNode[];
   events: EventBinding[];
   variables?: PageVariable[];
+  /** 场景级全局变量初始键值表（与 variables 互补，供脚本 ctx.vars 与属性 {{ expr }} 读取） */
+  stateVars?: Record<string, unknown>;
   /** 页面级脚本，在初始化时执行 */
   initScript?: string;
+}
+
+/** 合并 variables[].defaultValue 与 stateVars，得到运行时初始变量表 */
+export function resolveInitialStateVars(
+  schema?: Pick<PageSchema, 'variables' | 'stateVars'> | null,
+): Record<string, unknown> {
+  const vars: Record<string, unknown> = {};
+  if (Array.isArray(schema?.variables)) {
+    for (const item of schema.variables) {
+      if (item && typeof item.key === 'string' && item.key.trim()) {
+        vars[item.key] = item.defaultValue;
+      }
+    }
+  }
+  if (
+    schema?.stateVars &&
+    typeof schema.stateVars === 'object' &&
+    !Array.isArray(schema.stateVars)
+  ) {
+    Object.assign(vars, schema.stateVars);
+  }
+  return vars;
 }
 
 /** 空页面 Schema */
@@ -165,4 +204,5 @@ export const EMPTY_PAGE_SCHEMA: PageSchema = {
   nodes: [],
   events: [],
   variables: [],
+  stateVars: {},
 };
