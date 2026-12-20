@@ -32,6 +32,8 @@ export interface ModelLoaderOptions {
   ktx2Path?: string;
   /** 用于 KTX2 能力探测的渲染器 */
   renderer?: THREE.WebGLRenderer;
+  /** 按需渲染的视口在 FBX 依赖贴图加载结束后补帧。 */
+  onFbxTexture?: (modelUrl: string) => void;
 }
 
 export interface ParsedModel {
@@ -74,7 +76,10 @@ export class ModelLoader {
   /** dispose 后递增，丢弃仍在飞的解码回调 */
   private epoch = 0;
 
+  private readonly onFbxTexture?: ModelLoaderOptions['onFbxTexture'];
+
   constructor(opts: ModelLoaderOptions = {}) {
+    this.onFbxTexture = opts.onFbxTexture;
     const dracoPath = opts.dracoPath ?? MODEL_DECODER_PATHS.draco;
     const ktx2Path = opts.ktx2Path ?? MODEL_DECODER_PATHS.ktx2;
 
@@ -108,7 +113,13 @@ export class ModelLoader {
 
     const cached = this.sources.get(url);
     if (cached) {
-      return Promise.resolve().then(() => this.deliver(url, cached, epoch));
+      // 旧实例可能在本轮同步归还最后一个引用，先为待交付的实例保留源。
+      this.bumpRef(url);
+      return Promise.resolve().then(() => {
+        if (epoch !== this.epoch || this.sources.get(url) !== cached)
+          throw new Error(DISPOSED_MESSAGE);
+        return this.decorate(url, cached);
+      });
     }
 
     const pending = this.inFlight.get(url);
@@ -146,14 +157,25 @@ export class ModelLoader {
 
       try {
         switch (format) {
-          case 'FBX':
-            this.fbxLoader.load(
+          case 'FBX': {
+            // FBX 解析返回时贴图可能还在下载。独立 manager 避免不同源的进度互相唤醒。
+            const manager = this.onFbxTexture ? new THREE.LoadingManager() : undefined;
+            const loader = manager ? new FBXLoader(manager) : this.fbxLoader;
+            loader.load(
               url,
-              (obj) => onLoaded(obj, readAnimations(obj)),
+              (obj) => {
+                onLoaded(obj, readAnimations(obj));
+                if (manager) {
+                  manager.onProgress = (resource) => {
+                    if (resource !== url && this.sources.get(url) === obj) this.onFbxTexture?.(url);
+                  };
+                }
+              },
               onProgress,
               onError,
             );
             break;
+          }
           case 'OBJ':
             this.objLoader.load(url, (obj) => onLoaded(obj), onProgress, onError);
             break;
@@ -329,6 +351,18 @@ function resolveBufferFormat(data: ArrayBuffer, fileName: string): ModelFormat {
   return 'GLTF';
 }
 
+// 普通 clone 回退时骨骼仍属于源模型，仅记录真正独立的 Skeleton。
+const cloneSkeletons = new WeakMap<THREE.Object3D, Set<THREE.Skeleton>>();
+
+export function releaseCloneSkeletons(root: THREE.Object3D): void {
+  root.traverse((node) => {
+    const owned = cloneSkeletons.get(node);
+    if (!owned) return;
+    cloneSkeletons.delete(node);
+    for (const skeleton of owned) skeleton.dispose();
+  });
+}
+
 /** clone 后重写动画轨道里的节点 uuid，否则剪辑仍指向源对象 */
 function cloneWithAnimations(source: THREE.Object3D, clips: THREE.AnimationClip[]): THREE.Object3D {
   let cloned: THREE.Object3D;
@@ -344,6 +378,15 @@ function cloneWithAnimations(source: THREE.Object3D, clips: THREE.AnimationClip[
     if (!pair) break;
     const [from, to] = pair;
     mapping.set(from.uuid, to.uuid);
+    if (
+      to instanceof THREE.SkinnedMesh &&
+      to.skeleton &&
+      to.skeleton !== (from as THREE.SkinnedMesh).skeleton
+    ) {
+      const owned = cloneSkeletons.get(cloned) ?? new Set<THREE.Skeleton>();
+      owned.add(to.skeleton);
+      cloneSkeletons.set(cloned, owned);
+    }
     const count = Math.min(from.children.length, to.children.length);
     for (let i = 0; i < count; i += 1) stack.push([from.children[i], to.children[i]]);
   }

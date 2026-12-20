@@ -18,6 +18,8 @@ export interface PickerOptions {
   hasHoverListener?: () => boolean;
   /** hover 拾取最小节流间隔（毫秒），默认 80ms */
   hoverThrottleMs?: number;
+  /** 局部沙盘阻止拖动后的原生点击冒泡到外层组件事件绑定。 */
+  stopDragClickPropagation?: boolean;
   /** 拾取结果回调 */
   onPick: (event: 'click' | 'dblclick' | 'hover', result: PickResult) => void;
 }
@@ -69,6 +71,10 @@ export class Picker {
 
   private handleDown = (e: Event): void => {
     const pe = e as PointerEvent;
+    if (this.dragResetTimer) {
+      clearTimeout(this.dragResetTimer);
+      this.dragResetTimer = 0;
+    }
     this.pointerDownAt = { x: pe.clientX, y: pe.clientY };
     this.dragged = false;
   };
@@ -109,7 +115,10 @@ export class Picker {
   }
 
   private handleClick = (e: Event): void => {
-    if (this.consumeDrag()) return;
+    if (this.consumeDrag()) {
+      if (this.opts.stopDragClickPropagation) e.stopPropagation();
+      return;
+    }
     const r = this.pickAt(e as PointerEvent, true);
     if (r) this.opts.onPick('click', r);
   };

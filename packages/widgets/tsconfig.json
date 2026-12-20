@@ -7,7 +7,8 @@
     "noEmit": true,
     "jsx": "preserve",
     "paths": {
-      "@dt/shared-types": ["../shared-types/dist/index.d.ts"]
+      "@dt/shared-types": ["../shared-types/dist/index.d.ts"],
+      "@dt/rendering-engine": ["../rendering-engine/dist/index.d.ts"]
     }
   },
   "include": ["src/**/*.ts", "src/**/*.vue", "src/**/*.d.ts"],

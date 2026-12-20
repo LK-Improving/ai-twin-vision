@@ -442,6 +442,9 @@ importers:
 
   packages/widgets:
     dependencies:
+      '@dt/rendering-engine':
+        specifier: workspace:*
+        version: link:../rendering-engine
       '@dt/shared-types':
         specifier: workspace:*
         version: link:../shared-types

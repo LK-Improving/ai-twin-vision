@@ -151,6 +151,37 @@ export class ThreeEngine {
     if (this.controls) this.controls.enabled = enabled;
   }
 
+  /**
+   * 透明时清掉 scene.background，让画布 alpha 露出组件底色。
+   * 不透明时用背景色铺满。后处理合成会变成不透明黑底，沙盘要透明时不要开 Bloom/Outline。
+   */
+  setBackground(options: { transparent: boolean; color?: string }): void {
+    if (options.transparent) {
+      this.scene.background = null;
+      this.renderer.setClearColor(0x000000, 0);
+      return;
+    }
+    const color = new THREE.Color(options.color ?? this.config.environment.background ?? '#0b1220');
+    this.scene.background = color;
+    this.renderer.setClearColor(color, 1);
+  }
+
+  private controlActivity: (() => void) | undefined;
+  private readonly onControlSignal = (): void => {
+    this.controlActivity?.();
+  };
+
+  /** 轨道开始或相机仍在变化时通知外部。沙盘用它维持阻尼期间的按需帧。 */
+  bindControlActivity(listener: (() => void) | null): void {
+    this.controlActivity = listener ?? undefined;
+    if (!this.controls) return;
+    this.controls.removeEventListener('start', this.onControlSignal);
+    this.controls.removeEventListener('change', this.onControlSignal);
+    if (!listener) return;
+    this.controls.addEventListener('start', this.onControlSignal);
+    this.controls.addEventListener('change', this.onControlSignal);
+  }
+
   private applyEnvironment(): void {
     const env = this.config.environment;
     const ambientIntensity = env?.ambientIntensity ?? 0.6;
@@ -171,6 +202,10 @@ export class ThreeEngine {
   private initPostProcessing(): void {
     const pp = this.config.postProcessing;
     if (!pp) return;
+    // 双引擎叠加时 Three 画布必须保持透明：EffectComposer 的离屏合成会输出
+    // 不透明黑底，把下面的 Cesium 地球整块盖住（Bloom / Outline 都会，实测）。
+    // 后处理只服务纯三维，叠加模式下直接走透明直出渲染。
+    if (!this.standalone) return;
     const size = new THREE.Vector2(
       this.container.clientWidth || 1,
       this.container.clientHeight || 1,
@@ -211,10 +246,13 @@ export class ThreeEngine {
     }
   }
 
-  /** 推进特效动画并渲染一帧（autoClear=false，手动清后渲染） */
-  render(dt: number): void {
+  /**
+   * 推进特效动画并渲染一帧（autoClear=false，手动清后渲染）。
+   * 返回值表示 Orbit 阻尼仍在改相机，调用方需要继续要帧。
+   */
+  render(dt: number): boolean {
     this.effects.update(dt);
-    this.controls?.update();
+    const moving = this.controls?.update() ?? false;
     // 仅当存在生效的后处理需求（Bloom 开启或有 Outline 高亮目标）时走 EffectComposer；
     // 否则直出渲染，避免无意义的离屏多遍 Pass，并保持 renderer.info 的 drawCalls/triangles 统计准确。
     const needComposer = Boolean(
@@ -227,6 +265,7 @@ export class ThreeEngine {
       this.renderer.clear();
       this.renderer.render(this.scene, this.camera);
     }
+    return moving;
   }
 
   /** 同步尺寸（容器变化或窗口缩放时调用） */

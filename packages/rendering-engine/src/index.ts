@@ -19,6 +19,15 @@ export { CoordinateTransform, batchLocalToCartographic } from './fusion/coordina
 export { ModelLoader, MODEL_DECODER_PATHS } from './three/model-loader';
 export type { ModelLoadOptions, ModelFormat, ParsedModel } from './three/model-loader';
 export { createModelPreviewSession } from './three/model-preview-session';
+export { SandboxSession, getSandboxContextCount } from './three/sandbox-session';
+export type {
+  SandboxModel,
+  SandboxPick,
+  SandboxPointerEvent,
+  SandboxSessionOptions,
+  SandboxView,
+  SandboxLoader,
+} from './three/sandbox-session';
 export type {
   ModelPreviewSession,
   ModelPreviewSessionOptions,
