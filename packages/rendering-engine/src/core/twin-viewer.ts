@@ -100,6 +100,7 @@ const DOM_COMPONENT_TYPES = new Set<string>([
   ComponentType.BUTTON,
   ComponentType.PANEL,
   ComponentType.IFRAME,
+  ComponentType.THREE_SCENE,
 ]);
 
 /**

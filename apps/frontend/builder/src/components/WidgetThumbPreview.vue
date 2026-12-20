@@ -75,6 +75,7 @@ onBeforeUnmount(() => {
           definition?.previewData
         "
         fill
+        :live="false"
       />
     </div>
   </div>

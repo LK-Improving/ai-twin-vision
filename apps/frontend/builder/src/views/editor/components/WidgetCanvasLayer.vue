@@ -4,7 +4,7 @@
  * 每个节点包一层命中区（node-hit），负责选中与拖动；拖动时计算对齐参考线。
  * 设计坐标系下的绝对定位由 WidgetRenderer 决定，本层只提供命中与拖拽交互。
  */
-import { computed, onBeforeUnmount, watch } from 'vue';
+import { computed, onBeforeUnmount, provide, watch } from 'vue';
 import { DataRuntime } from '@/views/preview/runtime/data-runtime';
 import { storeToRefs } from 'pinia';
 import { WidgetRenderer } from '@dt/widgets';
@@ -34,6 +34,8 @@ const {
 
 const { scriptCanvasEnabled, scriptCanvasData, scriptCanvasErrors, previewMode, sceneId } =
   storeToRefs(store);
+const interactionAllowed = computed(() => interactionMode.value === '2d' && !hide2DOverlay.value);
+provide('dt-widget-interaction-allowed', interactionAllowed);
 const pageStateVars = computed(() => resolveInitialStateVars(page.value));
 const activeScripts = new Map<string, string>();
 const scriptNodes = new Map<string, WidgetNode>();
@@ -237,7 +239,7 @@ function hitChild(node: WidgetNode, x: number, y: number): WidgetNode {
 }
 
 function onNodeMouseDown(e: MouseEvent, root: WidgetNode): void {
-  if (interactionMode.value === '3d' || hide2DOverlay.value) return;
+  if (!interactionAllowed.value) return;
   if (e.button !== 0) return;
   const bounds = (e.currentTarget as HTMLElement).getBoundingClientRect();
   const x = (e.clientX - bounds.left) * (bounds.width ? root.rect.width / bounds.width : 1);
@@ -264,7 +266,7 @@ function onNodeMouseDown(e: MouseEvent, root: WidgetNode): void {
 
 function hitStyle(node: WidgetNode): Record<string, string> {
   const r = node.rect;
-  const passThrough = interactionMode.value === '3d' || hide2DOverlay.value;
+  const passThrough = !interactionAllowed.value;
   return {
     position: 'absolute',
     left: `${r.x}px`,

@@ -19,6 +19,7 @@ import PoiMarker from '../components/ui/PoiMarker.vue';
 import TopBar from '../components/ui/TopBar.vue';
 import ProgressList from '../components/ui/ProgressList.vue';
 import StatBlock from '../components/ui/StatBlock.vue';
+import ThreeScene from '../components/scene/ThreeScene.vue';
 
 /** 简单线性图标 path（与组件一一对应，供编辑器面板展示） */
 const ICONS: Record<string, string> = {
@@ -39,6 +40,7 @@ const ICONS: Record<string, string> = {
   [ComponentType.TOP_BAR]: 'M3 5h18v4H3zM3 12h12v7H3zM17 12h4v7h-4z',
   [ComponentType.PROGRESS_LIST]: 'M4 7h16M4 12h10M4 17h13',
   [ComponentType.STAT_BLOCK]: 'M12 3v18M4 8h16M4 16h16',
+  [ComponentType.THREE_SCENE]: 'M4 16l8-4 8 4M4 12l8-4 8 4M4 8l8-4 8 4',
 };
 
 /* ----------------------------- 图表类 ----------------------------- */
@@ -622,4 +624,59 @@ registerWidget({
   defaultProps: { label: '标注', color: '#ffd666', pulse: true },
   configSchema: poiMarkerSchema,
   component: PoiMarker,
+});
+
+const threeSceneSchema: ComponentConfigSchema = {
+  props: [
+    { key: 'transparent', label: '透明背景', type: 'boolean', default: true, group: '场景' },
+    {
+      key: 'background',
+      label: '背景色',
+      type: 'color',
+      default: '#0b1220',
+      group: '场景',
+      visibleWhen: { key: 'transparent', value: false },
+    },
+    {
+      key: 'modelUrl',
+      label: '模型',
+      type: 'model',
+      default: '',
+      group: '模型',
+      description: '单个模型。models 非空时以 models 为准。',
+    },
+    {
+      key: 'models',
+      label: '模型列表',
+      type: 'json',
+      default: [],
+      group: '模型',
+      description: '[{ id, url, position, rotation, scale, axis }]。axis 为 Y_UP 或 Z_UP。',
+    },
+    {
+      key: 'orbit',
+      label: '轨道交互',
+      type: 'boolean',
+      default: false,
+      group: '交互',
+      description: '仅编辑态需要。开启后可旋转模型，拖拽组件前请关闭。预览始终可旋转。',
+    },
+  ],
+};
+
+registerWidget({
+  type: ComponentType.THREE_SCENE,
+  name: '三维沙盘',
+  category: ComponentCategory.SCENE_3D,
+  icon: ICONS[ComponentType.THREE_SCENE],
+  defaultRect: { x: 0, y: 0, width: 400, height: 300 },
+  defaultProps: {
+    transparent: true,
+    background: '#0b1220',
+    modelUrl: '',
+    models: [],
+    orbit: false,
+  },
+  configSchema: threeSceneSchema,
+  component: ThreeScene,
 });

@@ -1,26 +1,46 @@
 <script setup lang="ts">
-import { computed, type Component } from 'vue';
+import { computed, provide, type Component } from 'vue';
 import type { WidgetNode } from '@dt/shared-types';
 defineOptions({ name: 'WidgetRenderer' });
 import { ComponentType, resolveDataBindingMode } from '@dt/shared-types';
 import { getWidget } from '../registry';
 import { evaluateVisibleExpr, resolveTemplateProps } from './state-expr';
 
-const props = defineProps<{
-  node: WidgetNode;
-  runtime?: boolean;
-  data?: unknown;
-  /**
-   * 由父容器（编辑器命中区）提供位置与尺寸时置 true：组件铺满父级，
-   * 不再按 rect 自定位。避免父容器与自身各定位一次导致 rect 被叠加两遍（错位）。
-   * 预览层保持 false，按设计坐标 rect 绝对定位。
-   */
-  fill?: boolean;
-  bindingData?: ReadonlyMap<string, unknown>;
-  bindingErrors?: ReadonlyMap<string, string>;
-  /** 场景级全局变量，用于解析组件属性中的 `{{ expr }}` 表达式 */
-  stateVars?: Record<string, unknown>;
-}>();
+const props = withDefaults(
+  defineProps<{
+    node: WidgetNode;
+    runtime?: boolean;
+    data?: unknown;
+    /**
+     * 由父容器（编辑器命中区）提供位置与尺寸时置 true：组件铺满父级，
+     * 不再按 rect 自定位。避免父容器与自身各定位一次导致 rect 被叠加两遍（错位）。
+     * 预览层保持 false，按设计坐标 rect 绝对定位。
+     */
+    fill?: boolean;
+    bindingData?: ReadonlyMap<string, unknown>;
+    bindingErrors?: ReadonlyMap<string, string>;
+    /** 场景级全局变量，用于解析组件属性中的 `{{ expr }}` 表达式 */
+    stateVars?: Record<string, unknown>;
+    /** 缩略图等静态预览传 false，避免创建 WebGL 上下文。缺省必须为 true，布尔属性默认会变成 false。 */
+    live?: boolean;
+  }>(),
+  {
+    live: true,
+    data: undefined,
+    bindingData: undefined,
+    bindingErrors: undefined,
+    stateVars: undefined,
+  },
+);
+
+provide(
+  'dt-widget-runtime',
+  computed(() => props.runtime === true),
+);
+provide(
+  'dt-widget-live',
+  computed(() => props.live !== false),
+);
 
 /** 查注册表拿到组件定义 */
 const def = computed(() => getWidget(props.node.type));
@@ -124,6 +144,7 @@ const hasContainerChildren = computed(
           <WidgetRenderer
             :node="child"
             :runtime="runtime"
+            :live="live"
             :data="runtime ? child.props?.__data : undefined"
             :binding-data="bindingData"
             :binding-errors="bindingErrors"

@@ -29,6 +29,8 @@ export enum SceneType {
 export enum ComponentType {
   // 三维类
   MODEL_3D = 'MODEL_3D',
+  /** 画布上的局部三维沙盘。走 page.nodes，不进入 scene.components。 */
+  THREE_SCENE = 'THREE_SCENE',
   TILES_3D = 'TILES_3D',
   TERRAIN = 'TERRAIN',
   POI = 'POI',
